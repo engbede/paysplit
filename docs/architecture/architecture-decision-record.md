@@ -1,106 +1,88 @@
 # Architecture Decision Records (ADR) — PaySplit
 
-> **Status:** Proposed for Approval (MVP — 6-Day Delivery Window)  
+> **Status:** Approved Technology Direction — Updated for PRD v1.2 Alignment  
 > **Scope:** Sandbox / Test Mode Only — Not Production-Ready
 
 ---
 
-## ADR-001: Single Modular Monolith (Python + FastAPI + PostgreSQL) vs. Separate Python + Go Services
+## ADR-001: Modular Monolith (Python + FastAPI + PostgreSQL) vs. Separate Python + Go Services
 
 ### Context
-The initial proposed stack suggested:
-- **Frontend:** React and JavaScript
-- **Application Backend:** Python and FastAPI
-- **Financial Core:** Go
-- **Database:** PostgreSQL
-- **API Documentation:** OpenAPI
-- **Deployment:** Free-tier cloud services
-
-Our delivery deadline is **six days** for a complete, verifiable MVP covering authentication, Nigerian KYC/liveness integration, virtual salary collection accounts, deterministic salary allocation rules, double-entry ledger, outbound beneficiary bank transfers, webhook deduplication, pending transaction reconciliation, audit logging, and a React frontend.
+PaySplit is being built for the Talent Nation Full Stack Engineer assessment within a strict **six-day MVP deadline**. We evaluated whether to split the application backend (Python/FastAPI) and financial core (Go) into separate services or unify them in a single modular monolith.
 
 ### Decision
-**Reject the two-service Python + Go split for the 6-day MVP.**  
-Adopt a **Modular Monolith in Python + FastAPI backed by PostgreSQL**, with strict internal domain boundaries isolating `ledger`, `allocation`, `payouts`, and `reconciliation` behind pure domain/service interfaces.
+**Adopt a Modular Monolith in Python + FastAPI + SQLAlchemy + Alembic + Pydantic backed by PostgreSQL.** Do **not** introduce a separate Go service for the six-day MVP.
+
+Maintain **13 distinct internal domain modules** with explicit service boundaries:
+1. `identity` (Identity & authentication)
+2. `kyc` (KYC & eligibility)
+3. `collections` (Collections & salary payments)
+4. `wallets` (Wallets)
+5. `beneficiaries` (Beneficiaries)
+6. `rules` (Allocation rules)
+7. `allocation` (Allocation engine)
+8. `ledger` (Double-entry ledger)
+9. `payouts` (Payouts)
+10. `reconciliation` (Reconciliation)
+11. `notifications` (Notifications)
+12. `administration` (Administration)
+13. `audit` (Audit)
 
 ### Rationale
-1. **Six-Day Delivery Risk:** Maintaining two separate backend runtimes (Python/FastAPI + Go) doubles build tooling, dependency management, container/runtime configuration, CI pipelines, error-handling conventions, and deployment surfaces—without adding functional capability within a 6-day window.
-2. **Where Financial Correctness Actually Lives:** Financial correctness in PaySplit comes from **PostgreSQL ACID transactions**, **`BIGINT` integer arithmetic in NGN kobo**, **row-level pessimistic locking (`SELECT ... FOR UPDATE`)**, **`UNIQUE` idempotency constraints**, **`CHECK` constraints**, and **immutable double-entry invariants**—not from implementing HTTP handlers in Go instead of Python. Python's native arbitrary-precision `int` avoids integer overflow in application calculations, while PostgreSQL `BIGINT` (`int64`, up to ~₦92 quadrillion in kobo) enforces storage bounds.
-3. **Eliminating Distributed Transaction Failure Modes:** In a two-service split, confirming a salary payment (Python or Go), executing split allocations, writing double-entry journal lines, recording audit logs, and queuing outbound transfers would require cross-service authentication, network retries, and distributed saga/outbox coordination. In a modular monolith sharing one PostgreSQL database, all of these state transitions commit **atomically in a single ACID database transaction**.
-4. **Native OpenAPI Requirement:** FastAPI generates OpenAPI 3.1 schemas, request/response validation, and Swagger/ReDoc docs directly from Pydantic models with zero extra codegen tooling, accelerating backend + frontend integration.
-5. **Free-Tier Hosting Limits:** Hosting two backend services on free-tier PaaS (e.g., Render) doubles cold-start penalties (15-minute spin-down), memory overhead (512 MB per service), and inter-service latency. A single backend service avoids internal hop timeouts during webhook processing.
-6. **Preserving a Clean Extraction Path:** By isolating `app/domain/ledger/`, `app/domain/allocation/`, and `app/domain/reconciliation/` behind clean Python service interfaces (and preventing FastAPI routers from querying ledger tables directly), the financial core can be extracted into a dedicated Go service post-MVP if throughput or team structure justifies it.
-
-### Consequences
-- **Positive:** Single backend repository/runtime, atomic DB transactions across rules + ledger + payouts + audit logs, native OpenAPI docs, fastest path to a well-tested 6-day MVP.
-- **Negative / Trade-off:** Single-process scaling ceiling (irrelevant for sandbox MVP); future extraction to Go requires re-implementing the internal domain module in Go and adding an internal RPC/outbox contract.
+1. **Six-Day Delivery Constraint:** A single backend runtime eliminates dual build pipelines, dual deployment services, and cross-service contract churn.
+2. **Atomic Cross-Module Transactions:** A shared PostgreSQL database enables atomic ACID transactions spanning salary confirmation, execution records, ledger journals, payout reservations, notifications, and audit logs.
+3. **Eliminating Distributed Transaction Hazards:** Removes inter-service network failures, distributed locking, and saga compensation overhead between API and ledger.
+4. **Simpler Local Integration Testing & Debugging:** Single process, unified Alembic migrations, unified OpenAPI 3.1 schema generation.
+5. **Engineering Focus:** Concentrates effort on financial correctness, real sandbox provider integrations, and a polished HTML5/CSS3/React user experience.
+6. **Future Extraction Path:** Keeping module interfaces and DB ownership separated preserves the option to extract `ledger` or `allocation` into a Go service post-MVP if warranted. This is a pragmatic delivery decision, not a claim that microservices are inherently inferior.
 
 ---
 
 ## ADR-002: Integer Monetary Representation (NGN Kobo `BIGINT`) & Immutable Double-Entry Ledger
 
-### Context
-PaySplit calculates fixed and percentage-based salary splits and must guarantee zero rounding drift, zero silent truncation, and full auditability across deposits, internal wallet allocations, external payouts, and reversals.
-
 ### Decision
-1. Represent **all monetary amounts** in database columns, API schemas, and domain logic as **64-bit integers (`BIGINT` in PostgreSQL, `int` in Python) in NGN kobo** (`1 NGN = 100 kobo`). Floating-point types (`float`, `REAL`, `DOUBLE PRECISION`) are prohibited for monetary values.
-2. Represent **percentage rules** as **integer basis points (`percentage_bps`, `SMALLINT` / `INTEGER`)** where `10000 bps = 100.00%` and `1 bps = 0.01%`. Compute allocations using exact integer floor division on the **original confirmed salary**:
-   $$\text{allocation\_kobo} = \left\lfloor \frac{\text{original\_confirmed\_salary\_kobo} \times \text{percentage\_bps}}{10000} \right\rfloor$$
-3. Implement an **append-only double-entry ledger** (`ledger_journals` + `ledger_entries`) where every journal balances (`SUM(debits) == SUM(credits)`), and every adjustment or failed payout creates a **compensating reversal journal** rather than mutating or deleting past rows.
-
-### Consequences
-- Unallocated remainder kobo (from floor division or skipped rules) naturally stays in the user's `SALARY_CLEARING` wallet—never lost, never over-allocated.
-- Balance queries can read cached wallet balance projections guarded by `SELECT ... FOR UPDATE` and verified against `ledger_entries` sums.
+1. Represent **all monetary amounts** as 64-bit integers (`BIGINT` in PostgreSQL, `int` in Python) in **NGN kobo** (`1 NGN = 100 kobo`). Floating-point types are prohibited for money.
+2. Represent **percentage rules** as integer **basis points (`percentage_bps`)** where `10000 bps = 100.00%` and `1 bps = 0.01%`:
+   $$\text{allocation\_kobo} = \left\lfloor \frac{\text{original\_salary\_kobo} \times \text{percentage\_bps}}{10000} \right\rfloor$$
+   followed by available-funds validation (skip entire rule if insufficient funds; zero partial allocation).
+3. Enforce an **append-only double-entry ledger** (`ledger_journals` + `ledger_entries`) where every posted journal balances ($\sum \text{DEBIT} = \sum \text{CREDIT}$) atomically, historical posted entries are never modified, and reversals/refunds use compensating journals.
 
 ---
 
-## ADR-003: Webhook Deduplication, Out-of-Order Handling, and Pending Reconciliation
+## ADR-003: Distinct Automatic and Manual (`Run Now`) Split Executions
 
 ### Context
-External payment providers deliver webhooks asynchronously, may retry identical events multiple times, and may deliver events out of order (e.g., `transfer.success` arriving before the synchronous `POST /transfer` response is persisted, or `transfer.reversed` arriving after a transient failure).
+A naive `UNIQUE (salary_payment_id)` constraint on `split_executions` would block legitimate manual **Run Now** operations against remaining unallocated salary funds (e.g., after a user adds/edits rules or after a failed payout reversal returns funds to salary clearing).
 
 ### Decision
-1. Persist every verified incoming webhook in `webhook_events` with a unique constraint on `(provider, provider_event_key)` before processing.
-2. Enforce explicit **monotonic state machines** on `salary_payments` and `payout_transfers` so stale/out-of-order transitions are safely ignored or logged without corrupting ledger balances.
-3. Implement an idempotent **reconciliation service** (runnable via scheduled job or secured internal/admin endpoint) that queries the provider (`GET /transfer/verify/{reference}`) for transfers stuck in `INITIATED`, `OTP_REQUIRED`, or `PENDING` beyond a configurable age threshold.
-
-### Consequences
-- Duplicate webhooks return `200 OK` safely after recording `IGNORED_DUPLICATE`.
-- Missed webhooks during free-tier server sleep are recovered via reconciliation without manual DB intervention.
+1. Model `split_executions` with `execution_mode` (`AUTOMATIC` | `MANUAL`) and an explicit `idempotency_key` (`UNIQUE`).
+2. Enforce **at most one `AUTOMATIC` execution per eligible `salary_payment_id`** using a PostgreSQL partial unique index (`WHERE execution_mode = 'AUTOMATIC'`).
+3. Allow **`MANUAL` (`Run Now`) executions** against eligible unallocated available funds, recorded with an explicit `split_execution_funding_sources` ledger linkage tracing exact `salary_payment_id` funding sources and kobo amounts drawn.
+4. Track unallocated available balance per confirmed `salary_payment` alongside locked `SALARY_CLEARING` wallet balance so previously allocated and pending-committed funds (`PAYOUT_IN_TRANSIT`) can **never** be reused.
 
 ---
 
-## ADR-004: Sandbox Provider Selection & Adapter Abstraction
-
-### Context
-PaySplit requires five external capabilities in sandbox/test mode:
-1. Authentication & email verification
-2. Nigerian KYC (BVN/NIN) & liveness
-3. Virtual salary collection accounts (DVA)
-4. Outbound Nigerian bank transfers
-5. Transactional email
+## ADR-004: Provider Operations, Confirmation Discipline & State Controls
 
 ### Decision
-1. **Authentication & Email Verification:** Implement natively in FastAPI (Argon2id password hashing, short-lived JWT access tokens, hashed DB-backed refresh tokens, and signed/hashed email verification tokens) paired with our transactional email provider. *Avoids external Auth0/Clerk user-sync split-brain with our KYC and ledger `users` table.*
-2. **Virtual Accounts & Bank Transfers:** **Paystack Sandbox (Test Mode)** (`sk_test_...`, `preferred_bank: "test-bank"` for DVA, Paystack Transfers API + webhooks).
-3. **Nigerian KYC & Liveness:** **Dojah Sandbox** (`https://sandbox.dojah.io`) behind a `KYCProvider` protocol interface (with **Youverify Sandbox** documented as fallback).
-4. **Transactional Email:** **Brevo** (`"X-Sib-Sandbox": "drop"` header, 300 emails/day free) or **Resend** (`delivered@resend.dev`, 100 emails/day free) behind an `EmailProvider` protocol interface.
-
-### Consequences
-- All providers sit behind strict Python `Protocol` interfaces. Automated unit/integration tests use deterministic test doubles; live sandbox verification uses actual sandbox HTTP adapters with real sandbox API keys configured in `.env`.
-- Mock test doubles are **never** presented as evidence of real provider integration.
+1. Never declare an incoming pay-in (including Admin test-pay-in) or an outbound transfer successful until **authoritative provider confirmation** (verified webhook or provider verify API) is received.
+2. Require raw-body HMAC signature verification, `webhook_events` deduplication, monotonic state machines, and scheduled/on-demand reconciliation for pending transfers.
+3. Gate **Wallet-to-salary movement** behind an explicit operating-model/provider support flag (`WALLET_TO_SALARY_MOVEMENT_ENABLED`, disabled by default until confirmed); external wallet funding is excluded in v1.
 
 ---
 
-## ADR-005: Free-Tier Deployment Topology (Subject to Verified Limits)
-
-### Context
-The MVP must be deployable on free-tier services without hidden expiration traps or unexpected billing.
+## ADR-005: Frontend Technology Direction (HTML5 + CSS3 + JavaScript + React + Vite)
 
 ### Decision
-- **Frontend (React JS / Vite):** **Vercel Hobby** ($0/mo, 100 GB bandwidth/mo, non-commercial use).
-- **Backend (Python FastAPI):** **Render Free Web Service** ($0/mo, 512 MB RAM, auto-sleeps after 15 min inactivity).
-- **Database (PostgreSQL):** **Neon Free Tier** ($0/mo, 1 GB storage per project, 100 CU-hours/mo, scales to zero after 5 min, **no 30-day DB deletion** unlike Render's free Postgres).
+1. Build the frontend explicitly with **semantic HTML5**, **organized maintainable CSS3** (design tokens, responsive layouts, accessible forms/navigation, animations), **JavaScript**, **React**, and **Vite**.
+2. Isolate all HTTP/auth/payment calls in dedicated API service modules derived from the backend **OpenAPI** contract—never inside page components.
+3. Defer final visual styling details until supplied Figma screenshots are reviewed prior to Day 5 frontend build.
 
-### Trade-offs & Mitigations
-- **Render 15-minute spin-down:** Cold starts (several seconds) may cause initial webhook deliveries to time out if the service is asleep. Mitigation: Paystack retries failed webhooks automatically, and our pending-transaction reconciliation job pulls missed state on wakeup.
-- **Render Free Postgres avoided:** Render deletes free Postgres instances after 30 days; Neon avoids this trap.
+---
+
+## ADR-006: Free-Tier Deployment Topology (Subject to Verified Limits)
+
+### Decision
+- **Frontend:** Vercel Hobby ($0/mo, 100 GB bandwidth/mo, non-commercial use)
+- **Backend:** Render Free Web Service ($0/mo, 512 MB RAM, 15-min inactivity spin-down)
+- **Database:** Neon Free Tier ($0/mo, 1 GB storage/project, 100 CU-hrs/mo, persistent—avoids Render Free Postgres 30-day expiry)

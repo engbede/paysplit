@@ -1,64 +1,62 @@
 # Six-Day MVP Implementation Plan — PaySplit
 
-> **Timeline:** 6 Days from Implementation Start (after Architecture Approval)  
-> **Scope:** Sandbox/Test Mode MVP (FR-01 through FR-33, pending PRD v1.2 verification)
+> **Timeline:** 6 Days from Implementation Start (after PRD placement & architecture approval)  
+> **Architecture:** Python + FastAPI Modular Monolith (13 Modules) + PostgreSQL + HTML5/CSS3/React/Vite SPA
 
 ---
 
-## Day 1 — Foundation, Database Schema, Auth & KYC Gate
-- **Goal:** Runnable FastAPI backend connected to PostgreSQL with migrations, auth, email verification, KYC gate, and audit logging.
+## Day 1 — Backend Foundation, Schema Migrations, Identity, KYC Gate & Audit
+- **Goal:** Running FastAPI service connected to PostgreSQL with Alembic migrations, Auth/Password Reset, Email Verification, KYC Gate, and Audit Trails.
 - **Tasks:**
-  1. Initialize `backend/` Python virtual environment, FastAPI app, Pydantic settings (with `sk_live_` startup safety block), structured logging, and Alembic.
-  2. Create initial PostgreSQL migrations for all 16 core entities (enums, `BIGINT` kobo columns, `CHECK` constraints, `UNIQUE` idempotency keys).
-  3. Implement `identity` module: register, Argon2id hash, login, JWT access + hashed refresh rotation, email verification token flow, and `EmailProvider` (Brevo sandbox adapter + test double).
-  4. Implement `kyc` module: Dojah sandbox adapter, masked/hashed ID storage, `require_eligible_user` dependency, and `audit_logs` helper.
-- **Verification Gate:** `pytest` auth + email verification + KYC gate tests pass; OpenAPI `/docs` renders cleanly; unverified users receive `403` on protected routes.
+  1. Initialize `backend/` (`pyproject.toml`/venv, Pydantic settings with `sk_live_` fail-closed startup guard, SQLAlchemy async engine, Alembic).
+  2. Create initial migration for all 19 entities, PostgreSQL enums, `BIGINT` kobo columns, partial unique indexes (`AUTOMATIC` split per salary, 1 active rule per destination), and `CHECK` constraints.
+  3. Implement `identity` & `notifications` modules: user registration (`country_code`, `phone`), Argon2id hashing, JWT access + rotated hashed refresh tokens, email verification, and user/admin password reset via Brevo/Resend sandbox adapter.
+  4. Implement `kyc` & `audit` modules: Dojah sandbox adapter (Nigerian BVN/NIN + liveness, extensible international fields), resumable onboarding state, `require_eligible_user` gate, and immutable `audit_logs`.
+- **Verification Gate:** `pytest` passes for auth, password reset, KYC `403` gate, and OpenAPI schema generation (`/openapi.json`).
 
-## Day 2 — Double-Entry Ledger, Wallets, Beneficiaries & Deterministic Split Engine
-- **Goal:** Core financial engine proven mathematically sound with strict unit & concurrency tests.
+## Day 2 — Double-Entry Ledger, Wallets, Beneficiaries, Rules & Allocation Engine
+- **Goal:** Mathematically verified double-entry ledger and deterministic automatic/manual split engine.
 - **Tasks:**
-  1. Implement `ledger` module: system control wallets seeding, `post_journal()` enforcing `SUM(debit) == SUM(credit)`, `SELECT ... FOR UPDATE` row locking, and `post_reversal_journal()`.
-  2. Implement `wallets` & `beneficiaries` CRUD (ownership-scoped, Paystack recipient creation hook).
-  3. Implement `allocation_rules` CRUD (`FIXED` kobo / `PERCENTAGE` bps, `priority`, active toggle, validation).
-  4. Implement `allocation` engine:
-     - Deterministic ordering (`priority ASC, created_at ASC, id ASC`)
-     - Percentage on **original confirmed salary** (`(net_kobo * bps) // 10000`)
-     - Skip rule without partial allocation when `target_kobo > remaining_kobo`
-     - `split_executions.salary_payment_id UNIQUE` idempotency
-- **Verification Gate:** Exhaustive `pytest` suite covering fixed + percentage combinations, tie-breaking, insufficient-funds skipping, remainder retention, balanced ledger assertions, and concurrent split attempts.
+  1. Implement `ledger` module: system control wallets seeding, atomic `post_journal()` verifying $\sum \text{DEBIT} == \sum \text{CREDIT}$, `SELECT ... FOR UPDATE` row locking, and `post_reversal_journal()`.
+  2. Implement `wallets` module: CRUD with categories, optional savings target, delete guards (`balance_kobo == 0`, no active rules), activity history, and feature-flagged `move-to-salary` stub (`disabled` unless operating model confirmed).
+  3. Implement `beneficiaries` module: Paystack bank directory + `/bank/resolve` lookup, masked account responses, soft-delete preserving history.
+  4. Implement `rules` & `allocation` modules:
+     - `DRAFT -> ACTIVE` confirmation workflow, priority `1..10`, `FIXED`/`PERCENTAGE` (`bps`), 1 rule per destination.
+     - `AUTOMATIC` (at most 1 per confirmed salary) and `MANUAL` (`Run Now` with `Idempotency-Key` & `split_execution_funding_sources` tracking).
+     - Deterministic order (`priority ASC, created_at ASC, id ASC`), percentage on original salary, insufficient-funds skip without partial allocation, and execution outcome states (`PENDING`, `SUCCESSFUL`, `PARTIALLY_COMPLETED`, `FAILED`).
+- **Verification Gate:** Comprehensive `pytest` suite covering unbalanced-journal rejection, auto vs. manual `Run Now`, non-reuse of pending funds, tie-breaking, skipping, and concurrency locks.
 
-## Day 3 — Paystack DVA Collections & Idempotent Salary Webhook Ingestion
-- **Goal:** Verified users can get a Paystack `test-bank` DVA and confirmed inflows trigger automatic atomic salary splits.
+## Day 3 — Collections (Paystack DVA), Salary Confirmation & Webhook Deduplication
+- **Goal:** Verified users provision a Paystack `test-bank` DVA and confirmed salary credits trigger atomic automatic splits.
 - **Tasks:**
-  1. Implement Paystack HTTP client (`httpx.AsyncClient`) for Customer + DVA creation (`preferred_bank: "test-bank"`).
+  1. Implement `collections` module: DVA provisioning/display, informational-only `expected_salary_day`, credit classification (`CONFIRMED_SALARY` vs `NON_SALARY_CREDIT`), and `salary_payments` persistence.
   2. Implement `POST /api/v1/webhooks/paystack` with raw-body `HMAC-SHA512` verification and `webhook_events` deduplication.
-  3. Wire `charge.success` -> `salary_payments` creation (`UNIQUE (provider, provider_reference)`) -> Salary Confirmed ledger journal -> automatic Split Execution.
-  4. Verify live sandbox DVA creation and webhook flow via `ngrok` + Paystack Test Mode (once sandbox credentials are provided).
-- **Verification Gate:** Duplicate/replayed `charge.success` webhooks produce zero duplicate credits or splits; invalid signatures return `401` and leave ledger untouched.
+  3. Wire `charge.success` -> salary confirmation -> `SALARY_CONFIRMED` ledger journal -> automatic split execution.
+  4. Build CSV & PDF statement/receipt generation endpoints in `ledger` / `transactions`.
+- **Verification Gate:** Replayed/duplicate webhooks produce zero duplicate credits or splits; non-salary credits do not auto-split; CSV/PDF exports validate cleanly.
 
-## Day 4 — Outbound Transfers, Reversals & Pending Reconciliation
-- **Goal:** External beneficiary payouts execute idempotently, handle `otp`/`pending`/`success`/`failed`/`reversed`, and reconcile stuck transactions.
+## Day 4 — Payouts, Out-of-Order Webhooks, Reversals, Reconciliation & Administration
+- **Goal:** End-to-end outbound payouts, pending reconciliation, and separate Admin experience.
 - **Tasks:**
-  1. Implement `payouts` dispatcher calling Paystack `POST /transfer` with `idempotency_reference` and handling `otp` (`POST /transfer/finalize_transfer` in test mode) / `pending` / `success`.
-  2. Implement `transfer.success`, `transfer.failed`, and `transfer.reversed` webhook handlers with monotonic state transitions and compensating reversal journals.
-  3. Implement `reconciliation` service + admin/cron endpoint querying stuck `INITIATED` / `OTP_REQUIRED` / `PENDING` transfers via `GET /transfer/verify/{reference}`.
-- **Verification Gate:** Tests pass for out-of-order webhooks, duplicate reversal webhooks (single compensating credit only), and pending transfer recovery via reconciliation.
+  1. Implement `payouts` module: Paystack `POST /transfer` with `idempotency_reference`, OTP/pending handling, `transfer.success`/`failed`/`reversed` webhook handlers with monotonic state transitions and compensating reversal journals (`reversal_journal_id UNIQUE`).
+  2. Implement `reconciliation` module: verify stuck `INITIATED`/`OTP_REQUIRED`/`PENDING` transfers via `GET /transfer/verify/{reference}`.
+  3. Implement `administration` module: separate Admin auth + password reset, inspection endpoints (users, KYC, salary payments, wallets, beneficiaries, rules, split executions, audit logs), and **Admin test-pay-in** awaiting authoritative provider confirmation.
+- **Verification Gate:** `pytest` passes for out-of-order webhooks, duplicate reversal protection, pending transfer reconciliation, Admin RBAC isolation, and Admin test-pay-in provider confirmation flow.
 
-## Day 5 — React + JavaScript Frontend (Vite SPA)
-- **Goal:** Clean, functional React JS UI covering all user and admin sandbox workflows.
-- **Prerequisite:** Install `node` and `npm` in the development environment.
+## Day 5 — Semantic HTML5 + CSS3 + JavaScript + React + Vite Frontend
+- **Prerequisites:** Install `node` and `npm`; review supplied **Figma screenshots** prior to detailed visual styling.
+- **Goal:** Accessible, responsive, styled React SPA integrating with FastAPI OpenAPI endpoints via dedicated `src/services/*` modules.
 - **Tasks:**
-  1. Initialize Vite + React (JavaScript) app in `frontend/`, configure API client against FastAPI OpenAPI endpoints.
-  2. Build Auth & Email Verification screens + KYC/Liveness submission status view.
-  3. Build Dashboard: DVA account card, internal Wallets & Ledger transaction history (formatted from kobo to ₦), Beneficiaries CRUD, Allocation Rules builder (priority, fixed/percentage).
-  4. Build Salary Payments & Split Execution breakdown view (showing `APPLIED` vs `SKIPPED_INSUFFICIENT_FUNDS`, payout transfer statuses, and Admin reconciliation trigger).
-- **Verification Gate:** Frontend builds cleanly (`npm run build`), manually walked through end-to-end against local FastAPI + PostgreSQL.
+  1. Initialize `frontend/` with Vite + React (JavaScript), semantic HTML5 structure, and organized CSS3 (`tokens.css`, `base.css`, `layout.css`, `components.css`, `animations.css`).
+  2. Implement `src/services/` API modules aligned to OpenAPI.
+  3. Build UI modules: `auth` (login/register/verify/reset), `onboarding` (resumable KYC + DVA setup), `dashboard`, `wallets`, `beneficiaries`, `split-rules` (draft -> review & confirm -> pause/resume), `transactions` (filters, receipts, CSV/PDF download), `settings`, and separate `admin` portal.
+- **Verification Gate:** `npm run build` succeeds cleanly; end-to-end UI walkthrough verified against local FastAPI + PostgreSQL.
 
-## Day 6 — End-to-End Sandbox Verification, Hardening & Free-Tier Deployment
-- **Goal:** Full integration verification, security check, and live sandbox deployment on free-tier services.
+## Day 6 — Live Sandbox Verification, Security Hardening & Free-Tier Deployment
+- **Goal:** Full sandbox verification, security audit, and deployment on Neon + Render + Vercel.
 - **Tasks:**
-  1. Run full backend test suite + live sandbox smoke tests (Dojah sandbox, Paystack test DVA & transfer, Brevo/Resend sandbox).
-  2. Security checklist pass: verify no raw secrets/BVN/NIN in logs, IDOR tests across two users, KYC bypass attempts return `403`, live-key startup guard verified.
-  3. Deploy PostgreSQL on **Neon**, FastAPI on **Render**, and React SPA on **Vercel**; configure Paystack test webhook URL to Render endpoint.
-  4. Finalize `README.md` runbook, OpenAPI docs check, and assessment walkthrough notes.
-- **Verification Gate:** Live sandbox URL responds, end-to-end test flow passes on deployed sandbox stack, all test results documented honestly without mocked claims.
+  1. Run live sandbox smoke tests (Dojah sandbox, Paystack Test Mode DVA & Transfers, Brevo/Resend sandbox) with real sandbox keys in `.env`.
+  2. Security check: IDOR tests across users/admin, KYC bypass tests, sanitized logs (no BVN/NIN/secrets), live-key startup block test.
+  3. Deploy PostgreSQL (**Neon**), FastAPI (**Render**), React SPA (**Vercel**); configure Paystack test webhook URL.
+  4. Finalize runbook and verify `FR-01..FR-33` traceability against `docs/paysplit-prd-v1.2.md`.
+- **Verification Gate:** Deployed sandbox environment verified end-to-end with zero fabricated test claims.

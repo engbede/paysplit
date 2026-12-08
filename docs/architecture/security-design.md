@@ -1,77 +1,73 @@
 # Security & Financial Risk Design — PaySplit
 
 > **Scope:** Sandbox / Test Mode MVP  
-> **Note:** Not production-ready. Sandbox keys (`sk_test_*`) and test data only.
+> **Note:** Not production-ready. Sandbox keys (`sk_test_*`) and synthetic test identity data only.
 
 ---
 
-## 1. Authentication & Session Controls
+## 1. Authentication, Password Reset & Session Controls
 
-- **Password Hashing:** `Argon2id` (via `argon2-cffi` / `pwdlib`), rejecting weak/short passwords at schema validation.
+- **Password Hashing:** `Argon2id` for both User and Admin accounts.
 - **Token Model:**
-  - Short-lived signed **JWT Access Token** (`15 min`, `HS256` with 256-bit secret in env).
+  - Short-lived signed **JWT Access Token** (`15 min`, `HS256` with 256-bit secret) carrying `sub` and `role` (`USER` | `ADMIN`).
   - **Opaque Refresh Token** (`7 days`) stored as a **SHA-256 hash** in `refresh_sessions` with single-use rotation and explicit revocation on logout/password reset.
-- **Email Verification:** Mandatory before KYC submission and any financial setup. Tokens are cryptographically random (`secrets.token_urlsafe(32)`), stored hashed in `email_verification_tokens`, single-use, and expire after 30 minutes.
-- **Rate Limiting:** Per-IP and per-account rate limits on `/auth/login`, `/auth/register`, `/auth/verify-email`, and `/kyc/submit` (in-memory/DB sliding window for MVP; Redis post-MVP).
+- **Email Verification & Password Reset:**
+  - Mandatory email verification prior to KYC submission and any financial actions.
+  - Both `email_verification_tokens` and `password_reset_tokens` (used by Users and Admins) store `SHA-256` hashes of cryptographically random tokens (`secrets.token_urlsafe(32)`), single-use, 30-minute TTL.
+- **Rate Limiting:** Per-IP and per-account rate limits on auth, password reset, KYC submit, and manual `Run Now` split endpoints.
 
 ---
 
 ## 2. Backend-Enforced KYC & Financial Eligibility Gate
 
-- Frontend UI hiding is never treated as security.
-- A dedicated FastAPI dependency (`require_eligible_user`) verifies on every sensitive route:
+- Frontend routing/UI state is never trusted for authorization or compliance checks.
+- A FastAPI dependency (`require_eligible_user`) verifies server-side on every protected endpoint:
   1. `user.is_active == True`
   2. `user.email_verified == True`
   3. `user.kyc_status == 'VERIFIED'`
-- Protected operations include:
-  - Creating/viewing a Dedicated Virtual Account (DVA)
-  - Adding beneficiaries
-  - Creating/activating allocation rules
-  - Executing or triggering salary splits and payouts
-- If an unverified user receives a test inflow before verification (edge case), funds remain held/unallocated and split execution is blocked until KYC eligibility passes.
+- Protected routes include: DVA provisioning/viewing, Wallet creation/editing, Beneficiary creation/lookup, Allocation Rule activation, Manual `Run Now`, and Payout initiation.
 
 ---
 
-## 3. Authorization & IDOR Prevention
+## 3. Authorization, Ownership Scoping & Separate Admin Controls
 
-- **Strict Ownership Scoping:** Every query for `wallets`, `beneficiaries`, `allocation_rules`, `salary_payments`, `split_executions`, `payout_transfers`, and `ledger_entries` filters by `user_id == current_user.id`.
-- **Cross-Reference Validation:** When creating an `allocation_rule`, backend verifies that `target_wallet_id` or `target_beneficiary_id` belongs to `current_user.id` and is active.
-- **RBAC:** Administrative endpoints (e.g., manual pending reconciliation trigger, system-wide audit log inspection) require `current_user.role == 'ADMIN'` and write an entry to `audit_logs`.
+- **Strict User Ownership Scoping:** Every query for wallets, beneficiaries, rules, salary payments, split executions, payout transfers, statements, and notifications filters explicitly by `user_id == current_user.id`.
+- **Cross-Reference Validation:** Rules cannot reference another user's wallet or beneficiary.
+- **Separate Admin Authorization:**
+  - Admin endpoints (`/api/v1/admin/*`) enforce `current_user.role == 'ADMIN'` via dedicated dependency (`require_admin_user`).
+  - Admin accounts have separate login & password-reset flows and an isolated Admin UI section.
+  - Every Admin inspection, test-pay-in trigger, or reconciliation action writes an immutable record to `audit_logs`.
+  - **Admin Test-Pay-In Guard:** Admin test-pay-in may only target verified users (`kyc_status == 'VERIFIED'`) with an active `virtual_accounts` row, and **must not** mark the pay-in as `CONFIRMED` until authoritative provider confirmation arrives.
 
 ---
 
-## 4. Webhook & External Callback Integrity
+## 4. Webhook & Provider Integrity
 
-- **Signature Verification:**
-  - Paystack webhooks (`POST /api/v1/webhooks/paystack`) must verify `x-paystack-signature` against the **exact raw request body bytes** using `HMAC-SHA512` with `PAYSTACK_SECRET_KEY` and `hmac.compare_digest`.
-  - Requests missing or failing signature verification are logged in `webhook_events` (`REJECTED_INVALID_SIG`) and rejected with HTTP `401`/`403` without mutating any financial state.
-- **Sandbox Key Guardrail:** On startup, if `SANDBOX_MODE=true` and `PAYSTACK_SECRET_KEY` begins with `sk_live_`, the application **refuses to boot** (fail-closed safety guard against accidental live money execution).
+- **Signature Verification:** `POST /api/v1/webhooks/paystack` verifies `x-paystack-signature` against raw request bytes via `HMAC-SHA512` and `hmac.compare_digest`. Invalid signatures are logged (`REJECTED_INVALID_SIG`) and rejected (`401`/`403`) with zero state mutation.
+- **Live-Key Fail-Closed Startup Guard:** If `SANDBOX_MODE=true` and `PAYSTACK_SECRET_KEY` starts with `sk_live_`, FastAPI refuses to boot.
 - **Replay & Out-of-Order Protection:**
   - `webhook_events` deduplicates by `UNIQUE (provider, provider_event_key)`.
-  - Transfer webhooks use `SELECT ... FOR UPDATE` on `payout_transfers` and enforce monotonic state transitions.
+  - `salary_payments` deduplicates by `UNIQUE (provider, provider_reference)`.
+  - `payout_transfers` enforces monotonic state transitions under `SELECT ... FOR UPDATE`.
 
 ---
 
-## 5. Concurrency & Race-Condition Protections
+## 5. Concurrency & Financial Control Matrix
 
-| Financial Risk | Attack / Failure Scenario | Mitigation |
+| Financial Risk | Failure / Attack Scenario | DB & Application Control |
 | :--- | :--- | :--- |
-| Double salary credit | Two identical `charge.success` webhooks arrive simultaneously | `webhook_events` unique constraint + `salary_payments` `UNIQUE (provider, provider_reference)` |
-| Double split execution | Retry or concurrent trigger runs split twice on one salary | `split_executions.salary_payment_id UNIQUE` + `SELECT ... FOR UPDATE` on `salary_payments` |
-| Negative wallet balance / double spend | Concurrent split and manual withdrawal exceed balance | `SELECT ... FOR UPDATE` on `wallets` + PostgreSQL `CHECK (balance_kobo >= 0)` |
-| Duplicate external transfer | Timeout triggers retry of `POST /transfer` | `payout_transfers.idempotency_reference UNIQUE` sent as Paystack `reference` |
+| Double automatic split | Concurrent/retried `charge.success` webhooks | `webhook_events` unique key + partial unique index `WHERE execution_mode = 'AUTOMATIC'` |
+| Double manual `Run Now` | User double-clicks `Run Now` | `split_executions.idempotency_key UNIQUE` + `SELECT ... FOR UPDATE` on `SALARY_CLEARING` and `salary_payments` |
+| Reusing pending/allocated funds | Manual `Run Now` tries to spend funds reserved in `PAYOUT_IN_TRANSIT` | `PAYOUT_IN_TRANSIT` debit moves funds out of `SALARY_CLEARING`; `salary_payments.unallocated_available_kobo` tracks remaining unallocated kobo |
+| Non-salary credit treated as salary | Random non-salary credit hits DVA | `salary_payments.classification` separates `CONFIRMED_SALARY` from `NON_SALARY_CREDIT` before automatic split |
+| Duplicate payout transfer | Network timeout retries `POST /transfer` | `payout_transfers.idempotency_reference UNIQUE` passed as Paystack `reference` |
 | Double reversal credit | Both webhook and reconciliation observe `transfer.reversed` | `payout_transfers.reversal_journal_id UNIQUE` + locked state check |
 
 ---
 
-## 6. PII Protection, Logging & Audit Trails
+## 6. Sensitive Identity Data & Audit Trails
 
-- **Minimal PII Storage:** Raw BVN and NIN values are **never** logged in application logs and **never** stored in plaintext in `kyc_verifications`—only a keyed HMAC-SHA256 hash (for duplicate identity detection) and last-4 masked string (e.g., `***8901`).
-- **Structured Sanitized Logging:** Request loggers strip `Authorization`, `Cookie`, `password`, `bvn`, `nin`, and provider secret headers.
-- **Immutable Audit Logs (`audit_logs`):** Records actor, action, resource, request ID, IP address, and non-sensitive diff/metadata for:
-  - Registration, login failures, email verification
-  - KYC submission and status transitions
-  - DVA assignment, beneficiary creation/deactivation
-  - Allocation rule create/update/enable/disable
-  - Salary confirmation, split execution (including skipped rules)
-  - Payout initiation, webhook state changes, manual/auto reconciliation, and reversals
+- **BVN/NIN & Beneficiary Account Masking:**
+  - Raw BVN/NIN values are never logged and never stored in plaintext in `kyc_verifications` (only HMAC-SHA256 hash + masked last-4).
+  - Beneficiary account numbers are masked in list/detail UI payloads (e.g. `******7890`).
+- **Audit Logs:** Immutable `audit_logs` records actor, role, action, resource, IP, request ID, and non-sensitive metadata across auth, KYC, rules, splits, payouts, reconciliation, and admin actions.

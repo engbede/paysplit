@@ -9,7 +9,7 @@
 ## 1. Core Data Integrity Rules
 
 1. **No Floating-Point Money:** All monetary values use `BIGINT` (`CHECK` constraints enforce positive amounts on postings/rules and `CHECK (user_id IS NULL OR balance_kobo >= 0)` on wallets, allowing system clearing/control accounts with `user_id IS NULL` while strictly forbidding negative user balances).
-2. **Append-Only Double-Entry Ledger:** `ledger_journals`, `ledger_entries`, and `audit_logs` are immutable (enforced by PostgreSQL `BEFORE UPDATE OR DELETE` trigger). Every posted journal balances ($\sum \text{CREDIT} - \sum \text{DEBIT} = 0$) at transaction commit via a PostgreSQL `DEFERRABLE INITIALLY DEFERRED` constraint trigger; reversals and refunds use compensating journals.
+2. **Append-Only Double-Entry Ledger:** `ledger_journals`, `ledger_entries`, and `audit_logs` are protected against mutation by PostgreSQL `BEFORE UPDATE OR DELETE` triggers. Ledger integrity is enforced at the database layer via `DEFERRABLE INITIALLY DEFERRED` constraint triggers on **both** `ledger_journals` (`AFTER INSERT`) and `ledger_entries` (`AFTER INSERT OR UPDATE OR DELETE`), verifying at `COMMIT` that every journal has at least 2 entries (`COUNT(*) >= 2`) and balances ($\sum \text{CREDIT} - \sum \text{DEBIT} = 0$). Because the application DB role lacks superuser/trigger-bypass privileges, ordinary application operations cannot commit empty or unbalanced journals, and any trigger failure rolls back both ledger rows and associated business-state updates atomically. Reversals and refunds post new compensating journals without modifying historical rows.
 3. **Automatic vs. Manual Split Execution Integrity:**
    - Partial unique index guarantees **at most one `AUTOMATIC` execution per eligible `salary_payment_id`**.
    - `MANUAL` (`Run Now`) executions use a unique `idempotency_key` and draw exclusively from `unallocated_available_kobo` via `split_execution_funding_sources`, preventing reuse of allocated or pending-committed funds.
@@ -214,9 +214,9 @@ erDiagram
     - `fee_kobo` (BIGINT NOT NULL DEFAULT 0, `CHECK (fee_kobo >= 0)`)
     - `idempotency_reference` (VARCHAR UNIQUE NOT NULL)
     - `provider` (VARCHAR NOT NULL DEFAULT `'paystack'`), `provider_transfer_code` (VARCHAR NULL)
-    - `status` (ENUM `'INITIATED' | 'OTP_REQUIRED' | 'PENDING' | 'SUCCESS' | 'FAILED' | 'REVERSED'`)
+    - `status` (ENUM `'INITIATED' | 'OTP_REQUIRED' | 'PENDING' | 'UNCERTAIN' | 'SUCCESS' | 'FAILED' | 'REVERSED' | 'RECONCILIATION_CONFLICT'`)
     - `failure_reason` (TEXT NULL)
-    - `reversal_journal_id` (UUID NULL UNIQUE FK -> `ledger_journals.id`)
+    - `reversal_journal_id` (UUID NULL UNIQUE FK -> `ledger_journals.id`) *(ensures at most one compensating reversal journal per transfer)*
     - `last_reconciled_at` (TIMESTAMPTZ NULL), `created_at`, `updated_at`
 
 17. **`webhook_events`**
@@ -234,3 +234,36 @@ erDiagram
     - `id` (UUID PK), `actor_user_id` (UUID NULL FK -> `users.id`), `actor_type` (ENUM `'USER' | 'ADMIN' | 'SYSTEM' | 'WEBHOOK'`)
     - `action` (VARCHAR NOT NULL), `resource_type` (VARCHAR NOT NULL), `resource_id` (VARCHAR NOT NULL)
     - `ip_address` (INET NULL), `request_id` (VARCHAR NULL), `details_json` (JSONB NOT NULL DEFAULT `'{}'`), `created_at`
+
+---
+
+## 4. Double-Entry Ledger Posting Model
+
+| Event | Debit Wallet | Credit Wallet | Effect on User Balances |
+| :--- | :--- | :--- | :--- |
+| Salary Confirmed | `SYSTEM:COLLECTION_CLEARING` | `USER:SALARY_CLEARING` | `+net_amount_kobo` available in Salary Clearing |
+| Wallet Rule Applied | `USER:SALARY_CLEARING` | `USER:USER_SAVINGS` | Moves funds from Clearing to Savings Wallet |
+| Beneficiary Rule Applied (Tx 1) | `USER:SALARY_CLEARING` | `USER:PAYOUT_IN_TRANSIT` | Reserves funds from Clearing while payout processes |
+| Authoritative `transfer.success` | `USER:PAYOUT_IN_TRANSIT` | `SYSTEM:EXTERNAL_SETTLEMENT_CONTROL` | Settles reserved funds out of PaySplit |
+| Pre-settlement `FAILED` / `REVERSED` | `USER:PAYOUT_IN_TRANSIT` | `USER:SALARY_CLEARING` | Compensating reversal returns reserved funds to Salary Clearing & increments `restored_kobo` |
+| Post-settlement `SUCCESS -> REVERSED` | `SYSTEM:EXTERNAL_SETTLEMENT_CONTROL` | `USER:SALARY_CLEARING` | Compensating reversal returns settled funds to Salary Clearing & increments `restored_kobo` |
+
+---
+
+## 5. Payout Transfer State Machine & Restoration Invariants
+
+```text
+INITIATED ──┬──> OTP_REQUIRED ──> PENDING ──┬──> UNCERTAIN ──> (reconciles to PENDING | SUCCESS | FAILED | REVERSED)
+            │                               ├──> SUCCESS   ──> REVERSED (post-settlement reversal -> CREDIT SALARY_CLEARING)
+            │                               ├──> FAILED    ──> RECONCILIATION_CONFLICT (if later contradicted by SUCCESS)
+            │                               └──> REVERSED  ──> RECONCILIATION_CONFLICT (if later contradicted by SUCCESS)
+            ├──> PENDING ───────────────────┘
+            └──> UNCERTAIN (HTTP timeout / 5xx on submission -> funds remain locked in PAYOUT_IN_TRANSIT)
+```
+
+### Key State & Restoration Rules
+1. **No API-Submission Settlement:** HTTP `200`/`201` from `POST /transfer` transitions `INITIATED -> PENDING` (or `OTP_REQUIRED`). `SUCCESS` requires authoritative provider confirmation (`transfer.success` webhook or `GET /transfer/verify/{reference}` returning `success`).
+2. **Timeout / Uncertain Transfers (`UNCERTAIN`):** Timeouts keep funds locked in `PAYOUT_IN_TRANSIT` (`restored_kobo` unchanged); manual `Run Now` cannot reuse them until reconciliation receives an authoritative `success`, `failed`, or `reversed`.
+3. **Deterministic Funding Restoration (`restored_kobo`):** Inside one locked transaction (`SELECT ... FOR UPDATE` on `payout_transfers`, `split_execution_funding_sources`, `salary_payments`, and `wallets`), a compensating reversal requires `reversal_journal_id IS NULL`, distributes `payout_transfers.amount_kobo` across `split_execution_funding_sources` (`restored_kobo += min(rem, amount_drawn_kobo - restored_kobo)`), and restores `salary_payments.unallocated_available_kobo` (`<= net_amount_kobo`). Duplicate webhooks hit `webhook_events` dedup + `reversal_journal_id IS NOT NULL` + `ledger_journals.idempotency_key UNIQUE` and exit safely as no-ops.
+4. **Contradictory Provider Events (`RECONCILIATION_CONFLICT`):** If a transfer already transitioned to `FAILED`/`REVERSED` (funds restored) and later reconciliation/webhook reports `SUCCESS`, it transitions to `RECONCILIATION_CONFLICT` without auto-debiting restored funds, halting automation and alerting Admin/Audit.
+5. **Out-of-Order Events:** Stale backward events (e.g. delayed `pending` arriving after `SUCCESS`/`FAILED`/`REVERSED`) are ignored by the monotonic state check.

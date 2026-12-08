@@ -61,7 +61,9 @@
 | Reusing pending/allocated funds | Manual `Run Now` tries to spend funds reserved in `PAYOUT_IN_TRANSIT` | `PAYOUT_IN_TRANSIT` debit moves funds out of `SALARY_CLEARING`; `salary_payments.unallocated_available_kobo` tracks remaining unallocated kobo |
 | Non-salary credit treated as salary | Random non-salary credit hits DVA | `salary_payments.classification` separates `CONFIRMED_SALARY` from `NON_SALARY_CREDIT` before automatic split |
 | Duplicate payout transfer | Network timeout retries `POST /transfer` | `payout_transfers.idempotency_reference UNIQUE` passed as Paystack `reference` |
-| Double reversal credit | Both webhook and reconciliation observe `transfer.reversed` | `payout_transfers.reversal_journal_id UNIQUE` + locked state check |
+| Double reversal credit | Both webhook and reconciliation observe `transfer.reversed` | `payout_transfers.reversal_journal_id UNIQUE` + `ledger_journals.idempotency_key UNIQUE` + `restored_kobo <= amount_drawn_kobo` + locked state check |
+| Contradictory settlement vs. failure | Authoritative `SUCCESS` arrives after transfer already marked `FAILED`/`REVERSED` | Transition to `RECONCILIATION_CONFLICT`, freeze automated ledger mutation, preserve `restored_kobo`, alert Admin & `audit_logs` |
+| Unbalanced or empty ledger journal | App bug omits entry or posts mismatched debit/credit | PostgreSQL `DEFERRABLE INITIALLY DEFERRED` triggers on both `ledger_journals` and `ledger_entries` reject empty/unbalanced commits atomically |
 
 ---
 

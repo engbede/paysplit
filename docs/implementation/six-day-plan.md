@@ -9,7 +9,7 @@
 - **Goal:** Running FastAPI service connected to PostgreSQL with Alembic migrations, Auth/Password Reset, Email Verification, KYC Gate, and Audit Trails.
 - **Tasks:**
   1. Initialize `backend/` (`pyproject.toml`/venv, Pydantic settings with `sk_live_` fail-closed startup guard, SQLAlchemy async engine, Alembic).
-  2. Create initial migration for all 19 entities, PostgreSQL enums, `BIGINT` kobo columns, partial unique indexes (`AUTOMATIC` split per salary, 1 active rule per destination), and `CHECK` constraints.
+  2. Create initial migration for all 20 entities, PostgreSQL enums, `BIGINT` kobo columns, partial unique indexes (`AUTOMATIC` split per salary, 1 active rule per destination), and `CHECK` constraints.
   3. Implement `identity` & `notifications` modules: user registration (`country_code`, `phone`), Argon2id hashing, JWT access + rotated hashed refresh tokens, email verification, and user/admin password reset via Brevo/Resend sandbox adapter.
   4. Implement `kyc` & `audit` modules: Dojah sandbox adapter (Nigerian BVN/NIN + liveness, extensible international fields), resumable onboarding state, `require_eligible_user` gate, and immutable `audit_logs`.
 - **Verification Gate:** `pytest` passes for auth, password reset, KYC `403` gate, and OpenAPI schema generation (`/openapi.json`).

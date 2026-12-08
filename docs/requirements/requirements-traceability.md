@@ -7,7 +7,7 @@
 
 ## 1. Confirmed Functional Domain Traceability (Baseline Architecture)
 
-The matrix below maps all confirmed requirements from the revised engineering specification across the **13 backend modules**, **19 PostgreSQL entities**, **OpenAPI endpoint groups**, and **HTML5/CSS3/React/Vite frontend modules**.
+The matrix below maps all confirmed requirements from the revised engineering specification across the **13 backend modules**, **20 PostgreSQL entities**, **OpenAPI endpoint groups**, and **HTML5/CSS3/React/Vite frontend modules**.
 
 | Domain Area | Confirmed Requirement | Backend Module | Database Entities | Planned Endpoints | Frontend Module | Verification Method |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |

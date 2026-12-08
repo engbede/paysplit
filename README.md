@@ -47,7 +47,7 @@ PaySplit/
 | :--- | :--- |
 | [Architecture Decision Record](docs/architecture/architecture-decision-record.md) | Stack decisions (13-module monolith, integer kobo, automatic vs manual execution, HTML5/CSS3/React/Vite, hosting) |
 | [System Architecture](docs/architecture/system-architecture.md) | 13 internal module boundaries, automatic vs manual `Run Now` execution, authoritative provider confirmation, frontend structure |
-| [Database Design](docs/architecture/database-design.md) | 19 entities, relationships, partial unique indexes, constraints, double-entry postings, state machines |
+| [Database Design](docs/architecture/database-design.md) | 20 entities, relationships, partial unique indexes, constraints, double-entry postings, state machines |
 | [Security Design](docs/architecture/security-design.md) | Auth, password reset, KYC gate, IDOR & Admin RBAC, HMAC webhook verification, PII masking, audit logs |
 | [Provider Integration Plan](docs/architecture/provider-integration-plan.md) | Verified sandbox capabilities, bank lookup, fees, free-tier limits, adapter discipline |
 | [API Contract Plan](docs/architecture/api-contract-plan.md) | OpenAPI 3.1 endpoint groups across all 13 modules |

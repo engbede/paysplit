@@ -100,7 +100,7 @@ erDiagram
 
 7. **`wallets`**
    - `id` (UUID PK), `user_id` (UUID NULL FK -> `users.id` — `NULL` for system control accounts)
-   - `wallet_type` (ENUM `'SALARY_CLEARING' | 'USER_SAVINGS' | 'PAYOUT_IN_TRANSIT' | 'COLLECTION_CLEARING' | 'EXTERNAL_SETTLEMENT_CONTROL' | 'PLATFORM_FEE'`)
+   - `wallet_type` (ENUM `'SALARY_CLEARING' | 'USER_SAVINGS' | 'PAYOUT_IN_TRANSIT' | 'COLLECTION_CLEARING' | 'EXTERNAL_SETTLEMENT_CONTROL' | 'PLATFORM_FEE' | 'RECONCILIATION_SUSPENSE' | 'PROVIDER_RECEIVABLE' | 'PLATFORM_LOSS_WRITEOFF'`)
    - `category` (ENUM `'SYSTEM' | 'SAVINGS' | 'EMERGENCY' | 'RENT' | 'BILLS' | 'INVESTMENT' | 'TAX' | 'CUSTOM'`)
    - `name` (VARCHAR NOT NULL)
    - `target_amount_kobo` (BIGINT NULL, `CHECK (target_amount_kobo IS NULL OR target_amount_kobo > 0)`) *(optional savings target)*
@@ -109,7 +109,7 @@ erDiagram
    - `deleted_at` (TIMESTAMPTZ NULL) *(delete/archive requires locked check: `balance_kobo = 0` and zero non-deleted `allocation_rules`)*
    - `created_at`, `updated_at`
    - Partial Unique Indexes:
-     - `UNIQUE (wallet_type) WHERE user_id IS NULL` *(singleton system control accounts)*
+     - `UNIQUE (wallet_type) WHERE user_id IS NULL` *(singleton system control & reconciliation accounts)*
      - `UNIQUE (user_id, wallet_type) WHERE wallet_type IN ('SALARY_CLEARING', 'PAYOUT_IN_TRANSIT') AND deleted_at IS NULL`
      - `UNIQUE (user_id, name) WHERE wallet_type = 'USER_SAVINGS' AND deleted_at IS NULL`
 
@@ -196,7 +196,7 @@ erDiagram
 
 14. **`ledger_journals`**
     - `id` (UUID PK), `idempotency_key` (VARCHAR UNIQUE NOT NULL)
-    - `event_type` (ENUM `'SALARY_CONFIRMED' | 'WALLET_ALLOCATION' | 'WALLET_TO_SALARY' | 'PAYOUT_RESERVED' | 'PAYOUT_SETTLED' | 'PAYOUT_REVERSED' | 'PROVIDER_FEE' | 'COLLECTION_REFUND'`)
+    - `event_type` (ENUM `'SALARY_CONFIRMED' | 'WALLET_ALLOCATION' | 'WALLET_TO_SALARY' | 'PAYOUT_RESERVED' | 'PAYOUT_SETTLED' | 'PAYOUT_REVERSED' | 'PROVIDER_FEE' | 'COLLECTION_REFUND' | 'RECONCILIATION_DISCREPANCY' | 'RECONCILIATION_RESOLVED'`)
     - `reference_type` (VARCHAR NOT NULL), `reference_id` (UUID NOT NULL)
     - `description` (TEXT NOT NULL), `created_at` (TIMESTAMPTZ NOT NULL)
 
@@ -226,11 +226,26 @@ erDiagram
     - `payload_json` (JSONB NOT NULL), `error_message` (TEXT NULL), `received_at`, `processed_at`
     - Constraint: `UNIQUE (provider, provider_event_key)`
 
-18. **`notifications`**
+18. **`reconciliation_conflicts`** *(tracks contradictory post-restoration provider outcomes without modifying historical entries)*
+    - `id` (UUID PK)
+    - `payout_transfer_id` (UUID UNIQUE NOT NULL FK -> `payout_transfers.id`)
+    - `split_execution_id` (UUID NOT NULL FK -> `split_executions.id`) *(links to `split_execution_funding_sources` via `split_execution_id`)*
+    - `restoration_journal_id` (UUID NOT NULL FK -> `ledger_journals.id`) *(original `PAYOUT_REVERSED` journal)*
+    - `suspense_journal_id` (UUID NOT NULL UNIQUE FK -> `ledger_journals.id`) *(immediate `RECONCILIATION_DISCREPANCY` posting)*
+    - `resolution_journal_id` (UUID NULL UNIQUE FK -> `ledger_journals.id`) *(Admin resolution compensating journal)*
+    - `contradictory_webhook_event_id` (UUID NULL FK -> `webhook_events.id`)
+    - `provider_evidence_json` (JSONB NOT NULL) *(verify API / webhook payload proving provider settlement)*
+    - `discrepancy_amount_kobo` (BIGINT NOT NULL, `CHECK (discrepancy_amount_kobo > 0)`)
+    - `status` (ENUM `'OPEN' | 'UNDER_INVESTIGATION' | 'RESOLVED_PROVIDER_REFUND' | 'RESOLVED_USER_RECOVERY' | 'RESOLVED_PLATFORM_WRITEOFF'`)
+    - `resolution_notes` (TEXT NULL)
+    - `resolved_by_admin_id` (UUID NULL FK -> `users.id`)
+    - `detected_at` (TIMESTAMPTZ NOT NULL), `resolved_at` (TIMESTAMPTZ NULL)
+
+19. **`notifications`**
     - `id` (UUID PK), `user_id` (FK -> `users.id`), `channel` (ENUM `'EMAIL' | 'IN_APP'`), `event_type` (VARCHAR NOT NULL)
     - `title` (VARCHAR NOT NULL), `body` (TEXT NOT NULL), `delivery_status` (ENUM `'PENDING' | 'SENT' | 'FAILED'`), `read_at` (TIMESTAMPTZ NULL), `created_at`
 
-19. **`audit_logs`**
+20. **`audit_logs`**
     - `id` (UUID PK), `actor_user_id` (UUID NULL FK -> `users.id`), `actor_type` (ENUM `'USER' | 'ADMIN' | 'SYSTEM' | 'WEBHOOK'`)
     - `action` (VARCHAR NOT NULL), `resource_type` (VARCHAR NOT NULL), `resource_id` (VARCHAR NOT NULL)
     - `ip_address` (INET NULL), `request_id` (VARCHAR NULL), `details_json` (JSONB NOT NULL DEFAULT `'{}'`), `created_at`
@@ -247,6 +262,10 @@ erDiagram
 | Authoritative `transfer.success` | `USER:PAYOUT_IN_TRANSIT` | `SYSTEM:EXTERNAL_SETTLEMENT_CONTROL` | Settles reserved funds out of PaySplit |
 | Pre-settlement `FAILED` / `REVERSED` | `USER:PAYOUT_IN_TRANSIT` | `USER:SALARY_CLEARING` | Compensating reversal returns reserved funds to Salary Clearing & increments `restored_kobo` |
 | Post-settlement `SUCCESS -> REVERSED` | `SYSTEM:EXTERNAL_SETTLEMENT_CONTROL` | `USER:SALARY_CLEARING` | Compensating reversal returns settled funds to Salary Clearing & increments `restored_kobo` |
+| Contradictory `SUCCESS` after restoration | `SYSTEM:RECONCILIATION_SUSPENSE` | `SYSTEM:EXTERNAL_SETTLEMENT_CONTROL` | Quantifies external settlement exposure immediately without mutating historical entries or silently debiting user |
+| Admin Resolution: Provider Refund | `SYSTEM:PROVIDER_RECEIVABLE` (or `COLLECTION_CLEARING`) | `SYSTEM:RECONCILIATION_SUSPENSE` | Clears suspense when provider refunds/credits platform float |
+| Admin Resolution: Authorized User Recovery | `USER:SALARY_CLEARING` (only if `balance_kobo >= amount`) | `SYSTEM:RECONCILIATION_SUSPENSE` | Clears suspense via explicit authorized recovery preserving `balance_kobo >= 0` |
+| Admin Resolution: Platform Write-Off | `SYSTEM:PLATFORM_LOSS_WRITEOFF` | `SYSTEM:RECONCILIATION_SUSPENSE` | Absorbs unrecoverable discrepancy cleanly on platform expense account |
 
 ---
 
@@ -255,8 +274,8 @@ erDiagram
 ```text
 INITIATED ──┬──> OTP_REQUIRED ──> PENDING ──┬──> UNCERTAIN ──> (reconciles to PENDING | SUCCESS | FAILED | REVERSED)
             │                               ├──> SUCCESS   ──> REVERSED (post-settlement reversal -> CREDIT SALARY_CLEARING)
-            │                               ├──> FAILED    ──> RECONCILIATION_CONFLICT (if later contradicted by SUCCESS)
-            │                               └──> REVERSED  ──> RECONCILIATION_CONFLICT (if later contradicted by SUCCESS)
+            │                               ├──> FAILED    ──> RECONCILIATION_CONFLICT (contradictory SUCCESS -> open suspense)
+            │                               └──> REVERSED  ──> RECONCILIATION_CONFLICT (contradictory SUCCESS -> open suspense)
             ├──> PENDING ───────────────────┘
             └──> UNCERTAIN (HTTP timeout / 5xx on submission -> funds remain locked in PAYOUT_IN_TRANSIT)
 ```
@@ -265,5 +284,18 @@ INITIATED ──┬──> OTP_REQUIRED ──> PENDING ──┬──> UNCERTA
 1. **No API-Submission Settlement:** HTTP `200`/`201` from `POST /transfer` transitions `INITIATED -> PENDING` (or `OTP_REQUIRED`). `SUCCESS` requires authoritative provider confirmation (`transfer.success` webhook or `GET /transfer/verify/{reference}` returning `success`).
 2. **Timeout / Uncertain Transfers (`UNCERTAIN`):** Timeouts keep funds locked in `PAYOUT_IN_TRANSIT` (`restored_kobo` unchanged); manual `Run Now` cannot reuse them until reconciliation receives an authoritative `success`, `failed`, or `reversed`.
 3. **Deterministic Funding Restoration (`restored_kobo`):** Inside one locked transaction (`SELECT ... FOR UPDATE` on `payout_transfers`, `split_execution_funding_sources`, `salary_payments`, and `wallets`), a compensating reversal requires `reversal_journal_id IS NULL`, distributes `payout_transfers.amount_kobo` across `split_execution_funding_sources` (`restored_kobo += min(rem, amount_drawn_kobo - restored_kobo)`), and restores `salary_payments.unallocated_available_kobo` (`<= net_amount_kobo`). Duplicate webhooks hit `webhook_events` dedup + `reversal_journal_id IS NOT NULL` + `ledger_journals.idempotency_key UNIQUE` and exit safely as no-ops.
-4. **Contradictory Provider Events (`RECONCILIATION_CONFLICT`):** If a transfer already transitioned to `FAILED`/`REVERSED` (funds restored) and later reconciliation/webhook reports `SUCCESS`, it transitions to `RECONCILIATION_CONFLICT` without auto-debiting restored funds, halting automation and alerting Admin/Audit.
+4. **Contradictory Provider Events (`RECONCILIATION_CONFLICT`):** When authoritative `SUCCESS` contradicts an already-restored `FAILED`/`REVERSED` transfer (even if the user already spent the restored funds), the system transitions `payout_transfers.status -> RECONCILIATION_CONFLICT`, posts `RECONCILIATION_DISCREPANCY` (`DEBIT SYSTEM:RECONCILIATION_SUSPENSE -> CREDIT SYSTEM:EXTERNAL_SETTLEMENT_CONTROL`), creates a `reconciliation_conflicts` record linking the payout, funding execution, restoration journal, and provider evidence, and never silently debits user balances. Admin investigates and resolves explicitly via Provider Refund, Authorized User Recovery, or Platform Write-Off.
 5. **Out-of-Order Events:** Stale backward events (e.g. delayed `pending` arriving after `SUCCESS`/`FAILED`/`REVERSED`) are ignored by the monotonic state check.
+
+---
+
+## 6. Aggregate Arithmetic Safety
+
+| Aggregate / Calculation | Storage Type | Intermediate / Query Type | Overflow & Consistency Guarantee |
+| :--- | :--- | :--- | :--- |
+| **Total salary received** (`SUM(salary_payments.net_amount_kobo)`) | `BIGINT` per row (`<= 9.22 × 10^14` kobo) | PostgreSQL `NUMERIC` (`SUM(bigint)` returns `NUMERIC` natively) / Python `int` | Multi-year or multi-user sums never cast back to `BIGINT` (`::BIGINT` forbidden on aggregates) |
+| **Wallet balances** (`wallets.balance_kobo`, `SUM(balance_kobo)`) | `BIGINT` per wallet | PostgreSQL `NUMERIC` for multi-wallet sums; Python `int` | `CHECK (user_id IS NULL OR balance_kobo >= 0)` prevents negative user balances; individual balances remain orders of magnitude below `int64` max (`9.22 × 10^18`) |
+| **Ledger debit & credit totals** (trigger & trial balance) | `BIGINT` per line | PostgreSQL `NUMERIC` (`SUM(CASE ... END)`) | Deferred balance trigger evaluates in `NUMERIC` so multi-entry journals and global trial balance checks cannot overflow |
+| **Funding-source totals** (`SUM(amount_drawn_kobo)`, `SUM(restored_kobo)`) | `BIGINT` per source | PostgreSQL `NUMERIC` / Python `int` | Per-salary invariant `SUM(amount_drawn_kobo - restored_kobo) == net_amount_kobo - unallocated_available_kobo` verified in Python `int` |
+| **Split execution totals** (`total_available_before_kobo`, `total_allocated_kobo`, `unallocated_remainder_kobo`) | `BIGINT` per execution | Python arbitrary-precision `int` | Bounded by locked user `SALARY_CLEARING` balance (`BIGINT`); identity `before == allocated + remainder` checked before commit |
+| **Platform-wide administrative totals** (all-time volume, payouts, fees, suspense) | Computed aggregate | PostgreSQL `NUMERIC` -> Python `int` | Native `SUM(bigint)` -> `NUMERIC(30, 0)` avoids 64-bit wraparound across unlimited historical records |

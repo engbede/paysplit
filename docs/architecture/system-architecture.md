@@ -73,7 +73,7 @@ Each module resides under `backend/app/modules/<module>/` with separated routers
 
 ### 3.2 Automatic vs. Manual (`Run Now`) Split Execution
 - **Automatic Execution:** Triggered once when a `salary_payment` becomes `CONFIRMED_SALARY` and funds are available (`WHERE execution_mode = 'AUTOMATIC'` partial unique index guarantees at most one automatic run per salary payment).
-- **Manual Execution (`Run Now`):** User explicitly invokes `Run Now` with a client `Idempotency-Key`. The engine locks the user's `SALARY_CLEARING` wallet and eligible `salary_payments` rows (`unallocated_available_kobo > 0`) via `SELECT ... FOR UPDATE`, computes each active rule against its funding salary's **original confirmed salary** (traced in `split_execution_funding_sources`), and reserves/transfers only unallocated available funds.
+- **Manual Execution (`Run Now`):** User explicitly invokes `Run Now` (targeting a specific `salary_payment_id` or the oldest eligible confirmed salary with `unallocated_available_kobo > 0`) with a client `Idempotency-Key`. The engine locks the user's `SALARY_CLEARING` wallet and eligible `salary_payments` row(s) via `SELECT ... FOR UPDATE`, computes each active rule against that funding salary's **original confirmed salary** (`net_amount_kobo`, traced in `split_execution_funding_sources`), and reserves/transfers only unallocated available funds. *(Pooled multi-salary percentage base behavior, if desired, remains pending PRD v1.2 verification.)*
 - **Pending & Allocated Isolation:** Funds moved to `USER_SAVINGS` or `PAYOUT_IN_TRANSIT` are immediately debited from `SALARY_CLEARING` and deducted from `salary_payment.unallocated_available_kobo`, so **pending funds can never be reused**.
 - **Rule Evaluation Loop:**
   1. Load `ACTIVE` rules ordered by `priority ASC, created_at ASC, id ASC` (`priority` `1..10`).
@@ -89,9 +89,13 @@ Each module resides under `backend/app/modules/<module>/` with separated routers
      - `FAILED` (all attempted rules failed or zero rules succeeded due to failures)
 - Any remaining unallocated kobo remains in `USER:SALARY_CLEARING`.
 
-### 3.3 Authoritative Provider Confirmation & Reversals
+### 3.3 Two-Phase Outbound Payout Boundary, Confirmation & Reversals
+- **No DB Locks Across External HTTP Calls:** Outbound payouts execute across three explicit phases:
+  1. **Tx 1 (Atomic Reservation):** Inside the split DB transaction, funds are debited from `SALARY_CLEARING` (`unallocated_available_kobo` decremented) and credited to `PAYOUT_IN_TRANSIT`, creating `payout_transfers(status='INITIATED')` before committing. Pending funds are immediately unavailable to concurrent `Run Now` requests.
+  2. **Provider Call (Outside DB Tx):** Call Paystack `POST /transfer` with `reference = idempotency_reference`.
+  3. **Tx 2 (Monotonic State Update):** Lock `payout_transfers` (`SELECT ... FOR UPDATE`) and transition `INITIATED -> OTP_REQUIRED | PENDING | SUCCESS | FAILED`. If an authoritative webhook already moved the transfer to a terminal state (`SUCCESS`, `FAILED`, `REVERSED`), Tx 2 preserves that terminal state.
 - Neither Admin test-pay-in nor beneficiary payouts are marked `SUCCESS` locally without authoritative provider confirmation (verified webhook or `GET /transfer/verify/{reference}`).
-- On `transfer.failed` or `transfer.reversed`, the locked handler posts a compensating journal (`DEBIT PAYOUT_IN_TRANSIT -> CREDIT SALARY_CLEARING`) and restores `unallocated_available_kobo` on the originating funding source(s) guarded by `reversal_journal_id UNIQUE`.
+- On `transfer.failed` or `transfer.reversed`, the locked handler posts a compensating journal (`DEBIT PAYOUT_IN_TRANSIT -> CREDIT SALARY_CLEARING`), increments `split_execution_funding_sources.restored_kobo`, restores `salary_payments.unallocated_available_kobo` (capped at `net_amount_kobo`), and updates `split_execution_items.status` and `split_executions.status` (`SUCCESSFUL` | `PARTIALLY_COMPLETED` | `FAILED`), all guarded by `reversal_journal_id UNIQUE`.
 
 ---
 

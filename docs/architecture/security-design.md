@@ -69,5 +69,5 @@
 
 - **BVN/NIN & Beneficiary Account Masking:**
   - Raw BVN/NIN values are never logged and never stored in plaintext in `kyc_verifications` (only HMAC-SHA256 hash + masked last-4).
-  - Beneficiary account numbers are masked in list/detail UI payloads (e.g. `******7890`).
-- **Audit Logs:** Immutable `audit_logs` records actor, role, action, resource, IP, request ID, and non-sensitive metadata across auth, KYC, rules, splits, payouts, reconciliation, and admin actions.
+  - Beneficiaries store `account_number_hash` + `account_number_masked` (e.g., `******7890`) alongside `provider_recipient_code`, preventing raw account number exposure in database dumps or API responses.
+- **Audit Logs & Ledger Immutability:** `ledger_journals`, `ledger_entries`, and `audit_logs` are protected against `UPDATE`/`DELETE` via PostgreSQL triggers. `audit_logs` records actor, role, action, resource, IP, request ID, and non-sensitive metadata across auth, KYC, rules, splits, payouts, reconciliation, and admin actions.

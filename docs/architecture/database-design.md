@@ -8,8 +8,8 @@
 
 ## 1. Core Data Integrity Rules
 
-1. **No Floating-Point Money:** All monetary values use `BIGINT` (`CHECK` constraints enforce positive amounts on postings/rules and non-negative balances on user wallets).
-2. **Append-Only Double-Entry Ledger:** `ledger_journals` and `ledger_entries` are immutable. Every posted journal balances ($\sum \text{DEBIT} = \sum \text{CREDIT}$) atomically; reversals and refunds use compensating journals.
+1. **No Floating-Point Money:** All monetary values use `BIGINT` (`CHECK` constraints enforce positive amounts on postings/rules and `CHECK (user_id IS NULL OR balance_kobo >= 0)` on wallets, allowing system clearing/control accounts with `user_id IS NULL` while strictly forbidding negative user balances).
+2. **Append-Only Double-Entry Ledger:** `ledger_journals`, `ledger_entries`, and `audit_logs` are immutable (enforced by PostgreSQL `BEFORE UPDATE OR DELETE` trigger). Every posted journal balances ($\sum \text{CREDIT} - \sum \text{DEBIT} = 0$) at transaction commit via a PostgreSQL `DEFERRABLE INITIALLY DEFERRED` constraint trigger; reversals and refunds use compensating journals.
 3. **Automatic vs. Manual Split Execution Integrity:**
    - Partial unique index guarantees **at most one `AUTOMATIC` execution per eligible `salary_payment_id`**.
    - `MANUAL` (`Run Now`) executions use a unique `idempotency_key` and draw exclusively from `unallocated_available_kobo` via `split_execution_funding_sources`, preventing reuse of allocated or pending-committed funds.
@@ -105,22 +105,27 @@ erDiagram
    - `name` (VARCHAR NOT NULL)
    - `target_amount_kobo` (BIGINT NULL, `CHECK (target_amount_kobo IS NULL OR target_amount_kobo > 0)`) *(optional savings target)*
    - `currency` (CHAR(3) NOT NULL DEFAULT `'NGN'`)
-   - `balance_kobo` (BIGINT NOT NULL DEFAULT 0, `CHECK (balance_kobo >= 0)` for user wallets)
-   - `deleted_at` (TIMESTAMPTZ NULL) *(delete/archive restricted when `balance_kobo > 0` or active rules exist)*
+   - `balance_kobo` (BIGINT NOT NULL DEFAULT 0, `CHECK (user_id IS NULL OR balance_kobo >= 0)`)
+   - `deleted_at` (TIMESTAMPTZ NULL) *(delete/archive requires locked check: `balance_kobo = 0` and zero non-deleted `allocation_rules`)*
    - `created_at`, `updated_at`
+   - Partial Unique Indexes:
+     - `UNIQUE (wallet_type) WHERE user_id IS NULL` *(singleton system control accounts)*
+     - `UNIQUE (user_id, wallet_type) WHERE wallet_type IN ('SALARY_CLEARING', 'PAYOUT_IN_TRANSIT') AND deleted_at IS NULL`
+     - `UNIQUE (user_id, name) WHERE wallet_type = 'USER_SAVINGS' AND deleted_at IS NULL`
 
 8. **`beneficiaries`**
    - `id` (UUID PK), `user_id` (FK -> `users.id`)
    - `label` (VARCHAR NOT NULL)
    - `bank_code` (VARCHAR NOT NULL), `bank_name` (VARCHAR NOT NULL)
-   - `account_number` (VARCHAR(10) NOT NULL) *(masked in API responses; full value retained encrypted/protected for transfers)*
+   - `account_number_hash` (TEXT NOT NULL) *(keyed HMAC-SHA256 hash for dedup)*
+   - `account_number_masked` (VARCHAR(16) NOT NULL) *(e.g. `'******7890'` returned in all API responses)*
    - `account_name` (VARCHAR NOT NULL)
    - `provider` (VARCHAR NOT NULL DEFAULT `'paystack'`)
-   - `provider_recipient_code` (VARCHAR NOT NULL)
+   - `provider_recipient_code` (VARCHAR NOT NULL) *(used for Paystack `POST /transfer`; raw NUBAN need not be stored plaintext)*
    - `is_active` (BOOLEAN NOT NULL DEFAULT TRUE)
    - `deleted_at` (TIMESTAMPTZ NULL) *(preserves historical executions & transfers)*
    - `created_at`, `updated_at`
-   - Partial Unique Index: `UNIQUE (user_id, bank_code, account_number) WHERE deleted_at IS NULL`
+   - Partial Unique Index: `UNIQUE (user_id, bank_code, account_number_hash) WHERE deleted_at IS NULL`
 
 9. **`allocation_rules`**
    - `id` (UUID PK), `user_id` (FK -> `users.id`)
@@ -176,6 +181,7 @@ erDiagram
     - `split_execution_id` (FK -> `split_executions.id`)
     - `salary_payment_id` (FK -> `salary_payments.id`)
     - `amount_drawn_kobo` (BIGINT NOT NULL, `CHECK (amount_drawn_kobo > 0)`)
+    - `restored_kobo` (BIGINT NOT NULL DEFAULT 0, `CHECK (restored_kobo >= 0 AND restored_kobo <= amount_drawn_kobo)`) *(tracks compensating reversal restorations so `unallocated_available_kobo` never exceeds `net_amount_kobo`)*
     - `original_salary_kobo_snapshot` (BIGINT NOT NULL)
     - `created_at`
 

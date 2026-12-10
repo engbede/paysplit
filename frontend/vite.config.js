@@ -2,6 +2,9 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { VitePWA } from "vite-plugin-pwa";
 
+const devPort = Number(process.env.VITE_PORT || 5173);
+const apiTarget = process.env.VITE_API_TARGET || "http://127.0.0.1:8000";
+
 export default defineConfig({
   plugins: [
     react(),
@@ -46,10 +49,12 @@ export default defineConfig({
     }),
   ],
   server: {
-    port: 5173,
+    host: "0.0.0.0",
+    port: devPort,
+    allowedHosts: true,
     proxy: {
       "/api/v1": {
-        target: "http://127.0.0.1:8000",
+        target: apiTarget,
         changeOrigin: true,
       },
     },

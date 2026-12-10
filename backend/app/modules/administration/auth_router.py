@@ -6,14 +6,14 @@ from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request, Response, status
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.exceptions import ApiError
 from app.core.rate_limit import enforce_rate_limit
-from app.core.security import hash_password, verify_password
+from app.core.security import hash_password, validate_strong_password, verify_password
 from app.db.session import get_app_settings, get_db_session
 from app.models.identity import User
 from app.modules.audit.service import record_audit_log
@@ -43,8 +43,13 @@ class AdminEmailReq(BaseModel):
 
 class AdminResetPasswordReq(BaseModel):
     token: str = Field(min_length=10)
-    new_password: str = Field(min_length=8, max_length=128)
-    confirm_password: str = Field(min_length=8, max_length=128)
+    new_password: str = Field(min_length=1, max_length=128)
+    confirm_password: str = Field(min_length=1, max_length=128)
+
+    @field_validator("new_password")
+    @classmethod
+    def _validate_new_password(cls, value: str) -> str:
+        return validate_strong_password(value)
 
     @model_validator(mode="after")
     def _match(self) -> "AdminResetPasswordReq":
@@ -61,8 +66,13 @@ class AdminProfilePatchReq(BaseModel):
 
 class AdminChangePasswordReq(BaseModel):
     current_password: str = Field(min_length=1, max_length=128)
-    new_password: str = Field(min_length=8, max_length=128)
-    confirm_password: str = Field(min_length=8, max_length=128)
+    new_password: str = Field(min_length=1, max_length=128)
+    confirm_password: str = Field(min_length=1, max_length=128)
+
+    @field_validator("new_password")
+    @classmethod
+    def _validate_new_password(cls, value: str) -> str:
+        return validate_strong_password(value)
 
     @model_validator(mode="after")
     def _match(self) -> "AdminChangePasswordReq":

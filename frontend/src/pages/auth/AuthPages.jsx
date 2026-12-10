@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowRightIcon, PaySplitLogo, UiButton } from '../../components/DesignSystem';
+import { PasswordStrengthChecklist } from '../../components/PasswordStrengthChecklist';
 import { ApiAlert, SessionExpiredBanner } from '../../components/States';
 import { useAuth } from '../../context/AuthContext';
 import { adminService } from '../../services/adminService';
 import { authService } from '../../services/authService';
+import { evaluatePasswordStrength, getPasswordPolicyError } from '../../utils/passwordPolicy';
 import { LandingPage } from '../landing/LandingPage';
 
 function EyeIcon() {
@@ -177,11 +179,16 @@ export function SignupModalContent({ onRegistered, onSwitchLogin }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [fieldError, setFieldError] = useState('');
+  const { allPassed: isPasswordStrong } = evaluatePasswordStrength(form.password);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError(null);
     setFieldError('');
+    if (!isPasswordStrong) {
+      setFieldError(getPasswordPolicyError(form.password));
+      return;
+    }
     if (form.password !== form.confirm_password) {
       setFieldError('Passwords do not match.');
       return;
@@ -246,11 +253,15 @@ export function SignupModalContent({ onRegistered, onSwitchLogin }) {
               id="reg-password"
               type={showPassword ? 'text' : 'password'}
               autoComplete="new-password"
-              minLength={12}
+              minLength={8}
               required
-              placeholder="Min 12 characters"
+              aria-describedby="reg-password-checklist"
+              placeholder="Min 8 characters"
               value={form.password}
-              onChange={(e) => setForm({ ...form, password: e.target.value })}
+              onChange={(e) => {
+                setFieldError('');
+                setForm({ ...form, password: e.target.value });
+              }}
             />
             <button
               type="button"
@@ -261,6 +272,7 @@ export function SignupModalContent({ onRegistered, onSwitchLogin }) {
               {showPassword ? <EyeOffIcon /> : <EyeIcon />}
             </button>
           </div>
+          <PasswordStrengthChecklist id="reg-password-checklist" password={form.password} />
         </div>
 
         <div className="auth-modal-field">
@@ -270,11 +282,14 @@ export function SignupModalContent({ onRegistered, onSwitchLogin }) {
               id="reg-confirm"
               type={showConfirmPassword ? 'text' : 'password'}
               autoComplete="new-password"
-              minLength={12}
+              minLength={8}
               required
               placeholder="Re-enter password"
               value={form.confirm_password}
-              onChange={(e) => setForm({ ...form, confirm_password: e.target.value })}
+              onChange={(e) => {
+                setFieldError('');
+                setForm({ ...form, confirm_password: e.target.value });
+              }}
             />
             <button
               type="button"
@@ -288,7 +303,7 @@ export function SignupModalContent({ onRegistered, onSwitchLogin }) {
           {fieldError && <div className="field-error">{fieldError}</div>}
         </div>
 
-        <button type="submit" className="auth-confirm-btn" disabled={loading}>
+        <button type="submit" className="auth-confirm-btn" disabled={loading || !isPasswordStrong}>
           {loading ? 'Creating account...' : 'Confirm'}
         </button>
       </form>
@@ -718,6 +733,7 @@ export function ForgotPasswordPage({ navigate }) {
   const [loading, setLoading] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
   const [error, setError] = useState(null);
+  const { allPassed: isResetPasswordStrong } = evaluatePasswordStrength(newPassword);
 
   const handleRequest = async (e) => {
     e.preventDefault();
@@ -736,6 +752,10 @@ export function ForgotPasswordPage({ navigate }) {
   const handleReset = async (e) => {
     e.preventDefault();
     setError(null);
+    if (!isResetPasswordStrong) {
+      setError({ message: getPasswordPolicyError(newPassword) });
+      return;
+    }
     if (newPassword !== confirmPassword) {
       setError({ message: 'New passwords do not match.' });
       return;
@@ -803,26 +823,28 @@ export function ForgotPasswordPage({ navigate }) {
             <input
               id="rp-new"
               type="password"
-              minLength={12}
+              minLength={8}
               required
-              placeholder="Min 12 characters"
+              aria-describedby="rp-password-checklist"
+              placeholder="Min 8 characters"
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
             />
+            <PasswordStrengthChecklist id="rp-password-checklist" password={newPassword} />
           </div>
           <div className="auth-modal-field">
             <label htmlFor="rp-confirm">Confirm new password</label>
             <input
               id="rp-confirm"
               type="password"
-              minLength={12}
+              minLength={8}
               required
               placeholder="Re-enter new password"
               value={confirmPassword}
               onChange={(e) => setConfirmPassword(e.target.value)}
             />
           </div>
-          <button type="submit" className="auth-confirm-btn" disabled={loading}>
+          <button type="submit" className="auth-confirm-btn" disabled={loading || !isResetPasswordStrong}>
             {loading ? 'Updating...' : 'Complete Password Reset'}
           </button>
         </form>
@@ -955,6 +977,7 @@ export function AdminForgotPasswordPage({ navigate }) {
   const [loading, setLoading] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
   const [error, setError] = useState(null);
+  const { allPassed: isAdminResetPasswordStrong } = evaluatePasswordStrength(newPassword);
 
   const handleRequest = async (e) => {
     e.preventDefault();
@@ -973,6 +996,10 @@ export function AdminForgotPasswordPage({ navigate }) {
   const handleReset = async (e) => {
     e.preventDefault();
     setError(null);
+    if (!isAdminResetPasswordStrong) {
+      setError({ message: getPasswordPolicyError(newPassword) });
+      return;
+    }
     if (newPassword !== confirmPassword) {
       setError({ message: 'New passwords do not match.' });
       return;
@@ -1031,24 +1058,26 @@ export function AdminForgotPasswordPage({ navigate }) {
             <input
               id="adm-rp-new"
               type="password"
-              minLength={12}
+              minLength={8}
               required
+              aria-describedby="adm-rp-password-checklist"
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
             />
+            <PasswordStrengthChecklist id="adm-rp-password-checklist" password={newPassword} />
           </div>
           <div>
             <label htmlFor="adm-rp-confirm">Confirm new password</label>
             <input
               id="adm-rp-confirm"
               type="password"
-              minLength={12}
+              minLength={8}
               required
               value={confirmPassword}
               onChange={(e) => setConfirmPassword(e.target.value)}
             />
           </div>
-          <UiButton type="submit" variant="primary" size="lg" disabled={loading}>
+          <UiButton type="submit" variant="primary" size="lg" disabled={loading || !isAdminResetPasswordStrong}>
             Confirm Password Reset
           </UiButton>
         </form>

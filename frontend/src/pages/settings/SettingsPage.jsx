@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
+import { PasswordStrengthChecklist } from '../../components/PasswordStrengthChecklist';
 import { ApiAlert, EmptyState, LoadingBlock, Modal } from '../../components/States';
 import { useAuth } from '../../context/AuthContext';
 import { authService } from '../../services/authService';
 import { notificationsService } from '../../services/notificationsService';
 import { formatUtcDateTime } from '../../utils/kobo';
+import { evaluatePasswordStrength, getPasswordPolicyError } from '../../utils/passwordPolicy';
 
 export function SettingsPage({ navigate }) {
   const { user, loadUser, setUser } = useAuth();
@@ -58,8 +60,14 @@ export function SettingsPage({ navigate }) {
     }
   };
 
+  const { allPassed: isNewPasswordStrong } = evaluatePasswordStrength(pwdForm.new_password);
+
   const handleChangePassword = async (e) => {
     e.preventDefault();
+    if (!isNewPasswordStrong) {
+      setError({ message: getPasswordPolicyError(pwdForm.new_password) });
+      return;
+    }
     if (pwdForm.new_password !== pwdForm.confirm_password) {
       setError({ message: 'New passwords do not match.' });
       return;
@@ -173,28 +181,30 @@ export function SettingsPage({ navigate }) {
               />
             </div>
             <div>
-              <label htmlFor="new-pwd">New password (min 12 chars)</label>
+              <label htmlFor="new-pwd">New password (min 8 chars)</label>
               <input
                 id="new-pwd"
                 type="password"
-                minLength={12}
+                minLength={8}
                 required
+                aria-describedby="settings-password-checklist"
                 value={pwdForm.new_password}
                 onChange={(e) => setPwdForm({ ...pwdForm, new_password: e.target.value })}
               />
+              <PasswordStrengthChecklist id="settings-password-checklist" password={pwdForm.new_password} />
             </div>
             <div>
               <label htmlFor="conf-pwd">Confirm new password</label>
               <input
                 id="conf-pwd"
                 type="password"
-                minLength={12}
+                minLength={8}
                 required
                 value={pwdForm.confirm_password}
                 onChange={(e) => setPwdForm({ ...pwdForm, confirm_password: e.target.value })}
               />
             </div>
-            <button type="submit" className="btn btn-primary" disabled={busy}>
+            <button type="submit" className="btn btn-primary" disabled={busy || !isNewPasswordStrong}>
               Update Password
             </button>
           </form>

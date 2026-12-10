@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { UiButton } from '../../components/DesignSystem';
+import { PasswordStrengthChecklist } from '../../components/PasswordStrengthChecklist';
 import { ApiAlert, EmptyState, LoadingBlock, Modal, StatusBadge } from '../../components/States';
 import { useAuth } from '../../context/AuthContext';
 import { adminService } from '../../services/adminService';
@@ -10,6 +11,7 @@ import {
   formatUtcDateTime,
   parseKobo,
 } from '../../utils/kobo';
+import { evaluatePasswordStrength, getPasswordPolicyError } from '../../utils/passwordPolicy';
 import { AdminPayInModal, AdminTestRunsDrawer } from './AdminPayInModal';
 
 const WALLET_PALETTES = ['#EBF6FE', '#F0F7FF', '#ECFDF5', '#FFFBEB'];
@@ -1016,8 +1018,14 @@ export function AdminSettingsPage({ navigate }) {
     }
   };
 
+  const { allPassed: isAdminNewPasswordStrong } = evaluatePasswordStrength(pwdForm.new_password);
+
   const handleChangePassword = async (e) => {
     e.preventDefault();
+    if (!isAdminNewPasswordStrong) {
+      setError({ message: getPasswordPolicyError(pwdForm.new_password) });
+      return;
+    }
     if (pwdForm.new_password !== pwdForm.confirm_password) {
       setError({ message: 'New passwords do not match.' });
       return;
@@ -1143,18 +1151,20 @@ export function AdminSettingsPage({ navigate }) {
                   <input
                     id="adm-new-pwd"
                     type="password"
-                    minLength={12}
+                    minLength={8}
                     required
+                    aria-describedby="admin-settings-password-checklist"
                     value={pwdForm.new_password}
                     onChange={(e) => setPwdForm({ ...pwdForm, new_password: e.target.value })}
                   />
+                  <PasswordStrengthChecklist id="admin-settings-password-checklist" password={pwdForm.new_password} />
                 </div>
                 <div>
                   <label htmlFor="adm-conf-pwd">Confirm New Password</label>
                   <input
                     id="adm-conf-pwd"
                     type="password"
-                    minLength={12}
+                    minLength={8}
                     required
                     value={pwdForm.confirm_password}
                     onChange={(e) => setPwdForm({ ...pwdForm, confirm_password: e.target.value })}
@@ -1162,7 +1172,7 @@ export function AdminSettingsPage({ navigate }) {
                 </div>
               </div>
               <div>
-                <UiButton type="submit" variant="primary" disabled={busy}>
+                <UiButton type="submit" variant="primary" disabled={busy || !isAdminNewPasswordStrong}>
                   Change password
                 </UiButton>
               </div>

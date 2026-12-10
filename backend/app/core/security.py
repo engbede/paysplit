@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -39,6 +40,30 @@ SENSITIVE_KEY_MARKERS = (
     "api_key",
     "pepper",
 )
+
+
+def validate_strong_password(password: str) -> str:
+    """Validate that a password meets PaySplit's complexity policy."""
+    missing: list[str] = []
+    if len(password) < 8:
+        missing.append("at least 8 characters")
+    if not re.search(r"[A-Z]", password):
+        missing.append("an uppercase letter (A-Z)")
+    if not re.search(r"[a-z]", password):
+        missing.append("a lowercase letter (a-z)")
+    if not re.search(r"\d", password):
+        missing.append("a number (0-9)")
+    if not re.search(r"[^A-Za-z0-9\s]", password):
+        missing.append("a special character")
+    if missing:
+        if len(missing) == 1:
+            requirements = missing[0]
+        elif len(missing) == 2:
+            requirements = f"{missing[0]} and {missing[1]}"
+        else:
+            requirements = ", ".join(missing[:-1]) + f", and {missing[-1]}"
+        raise ValueError(f"Password must include {requirements}.")
+    return password
 
 
 def hash_password(password: str) -> str:

@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request, Response, status
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,6 +20,7 @@ from app.core.rate_limit import enforce_rate_limit
 from app.core.security import (
     hash_opaque_token,
     hash_password,
+    validate_strong_password,
     verify_password,
 )
 from app.db.session import get_app_settings, get_db_session, get_session_factory
@@ -128,8 +129,13 @@ class RegisterReq(BaseModel):
     first_name: str = Field(min_length=1, max_length=100)
     last_name: str = Field(min_length=1, max_length=100)
     email: str = Field(min_length=3, max_length=320)
-    password: str = Field(min_length=8, max_length=128)
-    confirm_password: str = Field(min_length=8, max_length=128)
+    password: str = Field(min_length=1, max_length=128)
+    confirm_password: str = Field(min_length=1, max_length=128)
+
+    @field_validator("password")
+    @classmethod
+    def _validate_password(cls, value: str) -> str:
+        return validate_strong_password(value)
 
     @model_validator(mode="after")
     def _passwords_match(self) -> "RegisterReq":
@@ -154,8 +160,13 @@ class LoginReq(BaseModel):
 
 class ResetPasswordReq(BaseModel):
     token: str = Field(min_length=10)
-    new_password: str = Field(min_length=8, max_length=128)
-    confirm_password: str = Field(min_length=8, max_length=128)
+    new_password: str = Field(min_length=1, max_length=128)
+    confirm_password: str = Field(min_length=1, max_length=128)
+
+    @field_validator("new_password")
+    @classmethod
+    def _validate_new_password(cls, value: str) -> str:
+        return validate_strong_password(value)
 
     @model_validator(mode="after")
     def _match(self) -> "ResetPasswordReq":
@@ -173,8 +184,13 @@ class ProfilePatchReq(BaseModel):
 
 class ChangePasswordReq(BaseModel):
     current_password: str = Field(min_length=1, max_length=128)
-    new_password: str = Field(min_length=8, max_length=128)
-    confirm_password: str = Field(min_length=8, max_length=128)
+    new_password: str = Field(min_length=1, max_length=128)
+    confirm_password: str = Field(min_length=1, max_length=128)
+
+    @field_validator("new_password")
+    @classmethod
+    def _validate_new_password(cls, value: str) -> str:
+        return validate_strong_password(value)
 
     @model_validator(mode="after")
     def _match(self) -> "ChangePasswordReq":

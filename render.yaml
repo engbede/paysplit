@@ -1,0 +1,41 @@
+services:
+  - type: web
+    name: paysplit-api
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    plan: free
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: APP_ENV
+        value: sandbox
+      - key: SANDBOX_MODE
+        value: "true"
+      - key: WALLET_TO_SALARY_MOVEMENT_ENABLED
+        value: "true"
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET_KEY
+        sync: false
+      - key: KYC_HASH_PEPPER
+        sync: false
+      - key: BENEFICIARY_HASH_PEPPER
+        sync: false
+      - key: FIELD_ENCRYPTION_KEY
+        sync: false
+      - key: FRONTEND_ORIGIN
+        sync: false
+      - key: WORKER_CRON_SECRET
+        sync: false
+      - key: PAYSTACK_SECRET_KEY
+        sync: false
+      - key: PAYSTACK_PUBLIC_KEY
+        sync: false
+      - key: DOJAH_APP_ID
+        sync: false
+      - key: DOJAH_PRIVATE_KEY
+        sync: false
+      - key: BREVO_API_KEY
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false

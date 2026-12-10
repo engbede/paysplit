@@ -1,34 +1,29 @@
-# Environments & secrets
+# Environment & Secrets
 .env
 .env.*
 !.env.example
+*.pem
+*.key
 
-# Python
+# Python / FastAPI
 __pycache__/
 *.py[cod]
 *$py.class
 .venv/
 venv/
-ENV/
+env/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
-htmlcov/
-.coverage
 
-# Node / React frontend
+# Node / React / Vite
 node_modules/
-dist/
-build/
+frontend/dist/
+frontend/dev-dist/
 .vite/
+*.local
 
-# IDE & OS
-.vscode/
-.idea/
+# OS / Editor / Logs
 .DS_Store
-*.swp
-*.swo
-
-# Logs & local artifacts
+Thumbs.db
 *.log
-*.sqlite3

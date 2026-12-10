@@ -1,0 +1,1 @@
+"""PaySplit beneficiaries domain module."""

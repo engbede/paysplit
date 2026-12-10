@@ -1,0 +1,1 @@
+"""PaySplit administration domain module."""

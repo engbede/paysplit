@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="112" fill="#05080E" />
+  <defs>
+    <linearGradient id="ps-pwa-orb" x1="112" y1="112" x2="400" y2="400" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5CB9F7" />
+      <stop offset="100%" stop-color="#1F6493" />
+    </linearGradient>
+  </defs>
+  <circle cx="256" cy="256" r="154" fill="url(#ps-pwa-orb)" />
+  <path d="M148 364 364 148" stroke="#05080E" stroke-width="34" stroke-linecap="round" />
+</svg>

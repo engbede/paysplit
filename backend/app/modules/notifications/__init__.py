@@ -1,0 +1,1 @@
+"""PaySplit notifications domain module."""

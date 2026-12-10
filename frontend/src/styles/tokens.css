@@ -1,0 +1,87 @@
+:root {
+  /* Neutrals */
+  --color-black: #000000;
+  --surface-canvas: #F7F7F7;
+  --surface-card: #FBFBFB;
+  --surface-white: #FFFFFF;
+
+  /* Grays */
+  --gray-850: #323232;
+  --gray-800: #414141;
+  --gray-700: #5F5F5F;
+  --gray-600: #7C7C7C;
+  --gray-500: #9A9A9A;
+  --gray-400: #AEAEAE;
+  --gray-300: #C2C2C2;
+  --gray-200: #D7D7D7;
+  --gray-150: #E1E1E1;
+  --gray-100: #EBEBEB;
+  --gray-50: #F5F5F5;
+
+  /* Primary Blue Scale */
+  --blue-850: #0F324A;
+  --blue-800: #144362;
+  --blue-700: #1F6493;
+  --blue-600: #2986C4;
+  --blue-500: #33A7F5;
+  --blue-400: #5CB9F7;
+  --blue-300: #85CAF9;
+  --blue-200: #ADDCFB;
+  --blue-150: #C2E5FC;
+  --blue-100: #D6EDFD;
+  --blue-50: #EBF6FE;
+  --blue-panel: #F0F7FF;
+
+  /* Dark Hero Gradient Anchors */
+  --hero-dark-start: #070D14;
+  --hero-dark-end: #0F324A;
+
+  /* Semantic Accents */
+  --accent-red: #FF383C;
+  --accent-green: #34C759;
+  --accent-orange: #FF9538;
+
+  /* Semantic Aliases */
+  --ps-bg: var(--surface-canvas);
+  --ps-surface: var(--surface-white);
+  --ps-surface-card: var(--surface-card);
+  --ps-surface-muted: var(--gray-50);
+  --ps-border: var(--gray-150);
+  --ps-text: var(--gray-850);
+  --ps-text-muted: var(--gray-600);
+  --ps-primary: var(--blue-500);
+  --ps-primary-hover: var(--blue-600);
+  --ps-primary-soft: var(--blue-50);
+  --ps-navy: var(--blue-850);
+
+  --ps-success: #15803D;
+  --ps-success-soft: #DCFCE7;
+  --ps-warning: #B45309;
+  --ps-warning-soft: #FEF3C7;
+  --ps-uncertain: var(--blue-700);
+  --ps-uncertain-soft: var(--blue-50);
+  --ps-danger: var(--accent-red);
+  --ps-danger-soft: #FEE2E2;
+  --ps-reversed: #6D28D9;
+  --ps-reversed-soft: #EDE9FE;
+
+  /* Typography & Radii */
+  --ps-font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --ps-font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --ps-radius-sm: 8px;
+  --ps-radius-md: 12px;
+  --ps-radius-lg: 16px;
+  --ps-radius-pill: 999px;
+
+  --ps-shadow-sm: 0 1px 3px rgba(15, 50, 74, 0.06);
+  --ps-shadow-md: 0 12px 32px rgba(7, 13, 20, 0.12);
+  --ps-shadow-float: 0 10px 30px rgba(15, 50, 74, 0.18);
+
+  --ps-space-1: 0.25rem;
+  --ps-space-2: 0.5rem;
+  --ps-space-3: 0.75rem;
+  --ps-space-4: 1rem;
+  --ps-space-5: 1.5rem;
+  --ps-space-6: 2rem;
+}

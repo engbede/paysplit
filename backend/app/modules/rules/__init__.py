@@ -1,0 +1,1 @@
+"""PaySplit rules domain module."""

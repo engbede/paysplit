@@ -1,0 +1,40 @@
+@keyframes ps-shimmer {
+  0% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0.55;
+  }
+}
+
+.skeleton-line {
+  height: 1rem;
+  border-radius: var(--ps-radius-sm);
+  background: var(--gray-100);
+  animation: ps-shimmer 1.2s ease-in-out infinite;
+}
+
+.fade-in {
+  animation: ps-fade-in 180ms ease-out;
+}
+
+@keyframes ps-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-line,
+  .fade-in {
+    animation: none;
+  }
+}

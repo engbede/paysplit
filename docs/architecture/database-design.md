@@ -1,301 +1,385 @@
 # Database Design — PaySplit
 
-> **Engine:** PostgreSQL 15+  
-> **Monetary Unit:** NGN Kobo (`BIGINT`, 100 kobo = ₦1.00)  
-> **Percentages:** Basis Points (`INTEGER`, 10000 bps = 100.00%)
+> **Engine:** PostgreSQL 15+
+>
+> **Status:** **ARCHITECTURE APPROVED — IMPLEMENTATION AUTHORIZED** (Ready for Day 1 Alembic Migration & Real-PostgreSQL Verification)
+>
+> **Monetary Unit:** NGN Kobo (`BIGINT`, 100 kobo = ₦1.00; single-salary cap `<= 922,337,203,685,477` kobo)
+>
+> **Percentages:** Basis Points (`INTEGER`, `1` to `10000`, where `10000 bps = 100.00%`)
 
 ---
 
-## 1. Core Data Integrity Rules
+## 1. Core Financial & Data Integrity Rules
 
-1. **No Floating-Point Money:** All monetary values use `BIGINT` (`CHECK` constraints enforce positive amounts on postings/rules and `CHECK (user_id IS NULL OR balance_kobo >= 0)` on wallets, allowing system clearing/control accounts with `user_id IS NULL` while strictly forbidding negative user balances).
-2. **Append-Only Double-Entry Ledger:** `ledger_journals`, `ledger_entries`, and `audit_logs` are protected against mutation by PostgreSQL `BEFORE UPDATE OR DELETE` triggers. Ledger integrity is enforced at the database layer via `DEFERRABLE INITIALLY DEFERRED` constraint triggers on **both** `ledger_journals` (`AFTER INSERT`) and `ledger_entries` (`AFTER INSERT OR UPDATE OR DELETE`), verifying at `COMMIT` that every journal has at least 2 entries (`COUNT(*) >= 2`) and balances ($\sum \text{CREDIT} - \sum \text{DEBIT} = 0$). Because the application DB role lacks superuser/trigger-bypass privileges, ordinary application operations cannot commit empty or unbalanced journals, and any trigger failure rolls back both ledger rows and associated business-state updates atomically. Reversals and refunds post new compensating journals without modifying historical rows.
-3. **Automatic vs. Manual Split Execution Integrity:**
-   - Partial unique index guarantees **at most one `AUTOMATIC` execution per eligible `salary_payment_id`**.
-   - `MANUAL` (`Run Now`) executions use a unique `idempotency_key` and draw exclusively from `unallocated_available_kobo` via `split_execution_funding_sources`, preventing reuse of allocated or pending-committed funds.
-4. **Historical Record Preservation:** Soft-archiving (`deleted_at`) on `wallets`, `beneficiaries`, and `allocation_rules` preserves complete referential history for past executions, transfers, receipts, and statements.
+1. **No Floating-Point Money & Overflow-Safe `BIGINT` / `NUMERIC` Arithmetic:**
+   - All stored monetary columns use signed 64-bit `BIGINT` kobo (`INT64_MAX = 9,223,372,036,854,775,807`). Every single-salary, single-rule, single-entry, transfer, refund, reversal, adjustment, and conflict monetary column enforces a database `CHECK` cap of **`<= 922337203685477`** kobo (`floor(INT64_MAX / 10000)` ≈ `₦9.223 trillion`) rather than relying on header documentation alone.
+   - Because `922,337,203,685,477 * 10000 < INT64_MAX`, percentage calculations stay below 64-bit overflow; additionally, any SQL expression/trigger computing percentages (`TRUNC((base_kobo::NUMERIC * percentage_bps::NUMERIC) / 10000)`), running sums, or cumulative balance updates must evaluate in PostgreSQL **`NUMERIC`** first, never truncate multi-row `SUM(bigint)` via `::BIGINT`, and guard before writing back to `BIGINT` columns (`wallets.balance_kobo`, `split_executions.total_*_kobo`) so cumulative multi-deposit balances cannot overflow `BIGINT`.
+2. **Immutable Double-Entry Ledger & Single-User Journal Isolation (Authoritative Source of Truth):** `ledger_journals`, `ledger_entries`, `collection_refund_events`, `payout_reversal_events`, `payout_reversal_funding_restorations`, `salary_funding_adjustments`, and `audit_logs` are protected against `UPDATE`/`DELETE` by PostgreSQL `BEFORE UPDATE OR DELETE` triggers. `ledger_entries.user_id` (`UUID NULL`) is populated automatically by a `BEFORE INSERT` trigger from `wallets.user_id` (`NULL` for `SYSTEM` control accounts). `DEFERRABLE INITIALLY DEFERRED` constraint triggers on **both** `ledger_journals` (`AFTER INSERT`) and `ledger_entries` (`AFTER INSERT OR UPDATE OR DELETE`) verify at `COMMIT` that every journal has at least 2 entries (`COUNT(*) >= 2`), balances ($\sum \text{CREDIT} - \sum \text{DEBIT} = 0$), and satisfies **`COUNT(DISTINCT user_id) <= 1` per `journal_id`** (enforcing single-customer journal isolation at the PostgreSQL boundary). Because the runtime DB role (`paysplit_app`) lacks superuser, DDL, and `session_replication_role` privileges, ordinary application code cannot commit empty, unbalanced, or cross-user journals.
+3. **Ledger-First Balance Projections (`wallets.balance_kobo` & `ledger_entries.balance_after_kobo`):**
+   - `ledger_entries` is the **authoritative financial source of truth**.
+   - **Unified Stored Projection Convention:** Every `wallets.balance_kobo` and `ledger_entries.balance_after_kobo` across **all 12 account definitions** uses the exact same stored mathematical sign convention:
+     $$\text{stored\_balance\_kobo} = \sum(\text{CREDIT}) - \sum(\text{DEBIT})$$
+     where every `CREDIT` entry adds `+amount_kobo` and every `DEBIT` entry subtracts `-amount_kobo`.
+   - Under this single convention:
+     - Global trial balance across all accounts in `wallets` always equals zero: $\sum_{\text{all wallets}} \text{balance\_kobo} = 0$.
+     - `USER` accounts (`CREDIT`-normal liabilities) naturally hold `balance_kobo >= 0`, enforced by DB `CHECK (account_scope = 'SYSTEM' OR balance_kobo >= 0)`. User-facing wallet endpoints (`FR-09`, `FR-10`) expose `balance_kobo` directly as positive NGN kobo.
+     - `SYSTEM` `DEBIT`-normal asset/expense accounts (`COLLECTION_CLEARING`, `PROVIDER_FEE_EXPENSE`, `RECONCILIATION_SUSPENSE`, `PROVIDER_RECEIVABLE`, `PLATFORM_LOSS_WRITEOFF`) naturally hold `balance_kobo <= 0` when carrying a net debit balance. Admin/accounting views render normal-balance magnitude as `normal_balance_kobo = -balance_kobo` (`DR` side).
+     - `SYSTEM` `CREDIT`-normal clearing/sink/revenue accounts (`EXTERNAL_SETTLEMENT_CONTROL`, `PROVIDER_FEE_WITHHELD`, `PAYSPLIT_FEE_REVENUE`) naturally hold `balance_kobo >= 0` (`CR` side).
+   - `wallets.balance_kobo` is updated **exclusively** by the `ledger` module in the same ACID transaction as `ledger_entries` inserts under canonical row locks; `ledger_entries.balance_after_kobo` records the post-entry running `stored_balance_kobo` projection snapshot for statements/receipts (maintained transactionally by `ledger`, not trigger-verified per line).
+   - An operational reconciliation query asserts `wallets.balance_kobo == COALESCE(SUM(CASE WHEN direction = 'CREDIT' THEN amount_kobo ELSE -amount_kobo END), 0)` in PostgreSQL `NUMERIC` uniformly for every account.
 
 ---
 
-## 2. Entity Relationship Overview
+## 2. Formal Chart of Accounts (`wallets`)
 
-```mermaid
-erDiagram
-    users ||--o{ kyc_verifications : "has"
-    users ||--o{ password_reset_tokens : "requests"
-    users ||--o{ virtual_accounts : "owns"
-    users ||--o{ wallets : "owns"
-    users ||--o{ beneficiaries : "defines"
-    users ||--o{ allocation_rules : "configures"
-    users ||--o{ salary_payments : "receives"
-    users ||--o{ split_executions : "runs"
-    users ||--o{ notifications : "receives"
-    users ||--o{ audit_logs : "triggers"
+The `wallets` table explicitly enforces separation between **Customer Accounts** (`account_scope = 'USER'`) and **System Control Accounts** (`account_scope = 'SYSTEM'`) via `account_scope` and `CHECK` constraints rather than relying solely on `user_id IS NULL`.
 
-    virtual_accounts ||--o{ salary_payments : "collects"
-    salary_payments ||--o{ split_execution_funding_sources : "funds"
-    split_executions ||--o{ split_execution_funding_sources : "funded_by"
-    split_executions ||--o{ split_execution_items : "contains"
-    allocation_rules ||--o{ split_execution_items : "evaluated_in"
+| `account_scope` | `wallet_type` | `user_id` | Accounting Class & Normal Balance | Stored `balance_kobo` (`CR - DR`) | Negative Stored Balance Allowed? | Permitted Ledger Operations |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `USER` | `SALARY_CLEARING` | `NOT NULL` | Liability (`CREDIT`) | `>= 0` | **No** (`CHECK >= 0`) | `CR`: `CREDIT_CLASSIFIED_AS_SALARY`, `PAYOUT_REVERSED`, `WALLET_TO_SALARY`; `DR`: `WALLET_ALLOCATION`, `PAYOUT_RESERVED`, `RECONCILIATION_RESOLVED` (authorized), `COLLECTION_REFUND` |
+| `USER` | `USER_SAVINGS` | `NOT NULL` | Liability (`CREDIT`) | `>= 0` | **No** (`CHECK >= 0`) | `CR`: `WALLET_ALLOCATION`; `DR`: `WALLET_TO_SALARY` (when enabled) |
+| `USER` | `PAYOUT_IN_TRANSIT` | `NOT NULL` | Escrow Liability (`CREDIT`) | `>= 0` | **No** (`CHECK >= 0`) | `CR`: `PAYOUT_RESERVED`; `DR`: `PAYOUT_SETTLED`, `PAYOUT_REVERSED` (pre-settlement failure) |
+| `USER` | `NON_SALARY_HOLD` | `NOT NULL` | Unclassified Hold (`CREDIT`) | `>= 0` | **No** (`CHECK >= 0`) | `CR`: `UNCLASSIFIED_CREDIT_RECEIVED`; `DR`: `CREDIT_CLASSIFIED_AS_SALARY`, `COLLECTION_REFUND` |
+| `SYSTEM` | `COLLECTION_CLEARING` | `NULL` | Gross Collection / Provider Cash Clearing (`DEBIT`) | Signed (`<= 0` normal) | **Yes** | `DR`: `UNCLASSIFIED_CREDIT_RECEIVED`; `CR`: `COLLECTION_REFUND` / chargeback |
+| `SYSTEM` | `EXTERNAL_SETTLEMENT_CONTROL` | `NULL` | Outbound Settlement Sink (`CREDIT`) | Signed (`>= 0` normal) | **Yes** | `CR`: `PAYOUT_SETTLED`, `OUTBOUND_PROVIDER_FEE`, `RECONCILIATION_DISCREPANCY`; `DR`: post-settlement `PAYOUT_REVERSED` |
+| `SYSTEM` | `PROVIDER_FEE_WITHHELD` | `NULL` | Provider-Retained Incoming Fee Offset (`CREDIT`, **not PaySplit revenue**) | Signed (`>= 0` normal) | **Yes** | `CR`: `UNCLASSIFIED_CREDIT_RECEIVED` (`provider_fee_kobo` withheld by Paystack); `DR`: provider fee rebate on chargeback |
+| `SYSTEM` | `PROVIDER_FEE_EXPENSE` | `NULL` | Provider Transfer / Absorbed Fee Cost (`DEBIT`) | Signed (`<= 0` normal) | **Yes** | `DR`: `OUTBOUND_PROVIDER_FEE`, absorbed incoming `provider_fee_kobo` (Alternative B); `CR`: provider fee reversal |
+| `SYSTEM` | `PAYSPLIT_FEE_REVENUE` | `NULL` | PaySplit Platform Fee Revenue (`CREDIT`, **unused in v1 sandbox**) | Signed (`>= 0` normal) | **Yes** | Reserved strictly for approved PaySplit-charged platform fees (never used for Paystack fees) |
+| `SYSTEM` | `RECONCILIATION_SUSPENSE` | `NULL` | Suspense Asset (`DEBIT`) | Signed (`<= 0` normal) | **Yes** | `DR`: `RECONCILIATION_DISCREPANCY`, chargeback shortfall; `CR`: `RECONCILIATION_RESOLVED` |
+| `SYSTEM` | `PROVIDER_RECEIVABLE` | `NULL` | Receivable Asset (`DEBIT`) | Signed (`<= 0` normal) | **Yes** | `DR`: `RECONCILIATION_RESOLVED` (provider refund claim); `CR`: provider settlement |
+| `SYSTEM` | `PLATFORM_LOSS_WRITEOFF` | `NULL` | Expense (`DEBIT`) | Signed (`<= 0` normal) | **Yes** | `DR`: `RECONCILIATION_RESOLVED` (platform write-off) |
 
-    split_execution_items ||--o| payout_transfers : "initiates"
-    beneficiaries ||--o{ payout_transfers : "receives"
-
-    ledger_journals ||--o{ ledger_entries : "contains"
-    wallets ||--o{ ledger_entries : "records"
+**Database Enforcement on `wallets`:**
+```sql
+CHECK (
+  (account_scope = 'USER' AND user_id IS NOT NULL AND balance_kobo >= 0
+   AND wallet_type IN ('SALARY_CLEARING', 'USER_SAVINGS', 'PAYOUT_IN_TRANSIT', 'NON_SALARY_HOLD'))
+  OR
+  (account_scope = 'SYSTEM' AND user_id IS NULL
+   AND wallet_type IN ('COLLECTION_CLEARING', 'EXTERNAL_SETTLEMENT_CONTROL',
+                       'PROVIDER_FEE_WITHHELD', 'PROVIDER_FEE_EXPENSE', 'PAYSPLIT_FEE_REVENUE',
+                       'RECONCILIATION_SUSPENSE', 'PROVIDER_RECEIVABLE', 'PLATFORM_LOSS_WRITEOFF'))
+)
 ```
 
 ---
 
-## 3. Entities, Key Columns & Constraints
+## 3. Balanced Journal Specifications & Funding Invariants
 
-### 3.1 Identity, Password Reset & Compliance
-1. **`users`**
-   - `id` (UUID PK)
-   - `email` (VARCHAR UNIQUE NOT NULL)
-   - `password_hash` (TEXT NOT NULL — Argon2id)
-   - `full_name` (VARCHAR NOT NULL)
-   - `country_code` (CHAR(2) NOT NULL DEFAULT `'NG'`)
-   - `phone` (VARCHAR NOT NULL)
-   - `role` (ENUM `'USER' | 'ADMIN'`, default `'USER'`)
-   - `email_verified` (BOOLEAN NOT NULL DEFAULT FALSE)
-   - `kyc_status` (ENUM `'UNVERIFIED' | 'PENDING' | 'VERIFIED' | 'REJECTED'`, default `'UNVERIFIED'`)
-   - `onboarding_step` (ENUM `'EMAIL_VERIFICATION' | 'PROFILE' | 'KYC' | 'VIRTUAL_ACCOUNT' | 'COMPLETED'`)
-   - `expected_salary_day` (SMALLINT NULL, `CHECK (expected_salary_day BETWEEN 1 AND 31)`) *(informational only; never triggers splits)*
-   - `is_active` (BOOLEAN NOT NULL DEFAULT TRUE)
-   - `created_at`, `updated_at` (TIMESTAMPTZ)
+### 3.1 Provider Fee Accounting Alternatives & Balanced Journal Specifications
 
-2. **`email_verification_tokens`**
-   - `id` (UUID PK), `user_id` (FK -> `users.id`), `token_hash` (TEXT UNIQUE NOT NULL), `expires_at` (TIMESTAMPTZ), `used_at` (TIMESTAMPTZ NULL), `created_at`
+#### Provider Fee vs. Platform Fee Clarification (Commercial Policy Partially Unresolved — PRD §14 #8, `OD-14`)
+- **Provider Fee (`provider_fee_kobo` / `payout_transfers.fee_kobo`):** Fees charged and deducted by Paystack (Test Mode = `₦0`; live Nigeria docs list `1%` capped at `₦300` on DVA inflows and `₦10`/`₦25`/`₦50` + `₦50` stamp duty on transfers). A Paystack fee is **never** PaySplit revenue (`SYSTEM:PAYSPLIT_FEE_REVENUE`).
+- **Accounting Alternatives for Incoming DVA Collection Fees:**
+  - **Alternative A (Recommended Pass-Through Net Credit — aligns with `gross = provider_fee + net` in `salary_payments`):** User receives `net_amount_kobo` (`gross - provider_fee`). `SYSTEM:COLLECTION_CLEARING` records gross collection (`DEBIT gross`), `SYSTEM:PROVIDER_FEE_WITHHELD` records the gross-to-net fee retained by the provider (`CREDIT provider_fee`, **not** PaySplit revenue), and `USER:NON_SALARY_HOLD` records the user's net settled claim (`CREDIT net`). Net cash held at the provider equals `-(COLLECTION_CLEARING + PROVIDER_FEE_WITHHELD) = net_amount_kobo`, matching user liabilities.
+  - **Alternative B (Platform-Absorbed Provider Fee):** User receives `gross_amount_kobo` while PaySplit absorbs the provider fee as an operating expense: `DEBIT SYSTEM:COLLECTION_CLEARING (net)` + `DEBIT SYSTEM:PROVIDER_FEE_EXPENSE (provider_fee)` -> `CREDIT USER:NON_SALARY_HOLD (gross)`.
+  - **Alternative C (Explicit PaySplit Platform Fee — unused in v1):** Only if approved commercial pricing charges users a PaySplit fee: `DEBIT SYSTEM:COLLECTION_CLEARING (net_from_provider)` + `DEBIT SYSTEM:PROVIDER_FEE_EXPENSE (provider_fee)` -> `CREDIT USER:NON_SALARY_HOLD (user_credit)` + `CREDIT SYSTEM:PAYSPLIT_FEE_REVENUE (paysplit_fee)`.
+- **Unresolved Commercial Decision (`OD-14` / PRD §14 #8):** Whether live production passes incoming/outbound Paystack fees to the user (Alternative A) or absorbs them (Alternative B) requires commercial/product sign-off; Test Mode sandbox fees are `₦0` (`fee_kobo = 0`), where Alternatives A and B produce identical entries (`gross = net`). Outbound Paystack transfer fees (`payout_transfers.fee_kobo > 0`, when charged above the recipient's `amount_kobo`) post separately as `DEBIT SYSTEM:PROVIDER_FEE_EXPENSE` -> `CREDIT SYSTEM:EXTERNAL_SETTLEMENT_CONTROL` (`OUTBOUND_PROVIDER_FEE`), distinct from user principal.
 
-3. **`password_reset_tokens`** *(supports both user and admin password reset)*
-   - `id` (UUID PK), `user_id` (FK -> `users.id`), `token_hash` (TEXT UNIQUE NOT NULL), `expires_at` (TIMESTAMPTZ), `used_at` (TIMESTAMPTZ NULL), `created_at`
+#### Exact Balanced Journal Entries
+Because `ledger_entries` enforces `amount_kobo > 0`, zero-kobo fee, recoverable, or shortfall lines are omitted (`gross = net` when `fee = 0`):
 
-4. **`refresh_sessions`**
-   - `id` (UUID PK), `user_id` (FK -> `users.id`), `token_hash` (TEXT UNIQUE NOT NULL), `expires_at` (TIMESTAMPTZ), `revoked_at` (TIMESTAMPTZ NULL), `created_at`
+1. **Incoming Settled Credit (`UNCLASSIFIED_CREDIT_RECEIVED`, Alternative A default)** — proves `gross_amount_kobo = provider_fee_kobo + net_amount_kobo` without double-counting:
+   - `DEBIT  SYSTEM:COLLECTION_CLEARING` : `gross_amount_kobo`
+   - `CREDIT SYSTEM:PROVIDER_FEE_WITHHELD` : `provider_fee_kobo` *(provider-retained fee offset iff `> 0`; **never PaySplit revenue**)*
+   - `CREDIT USER:NON_SALARY_HOLD` : `net_amount_kobo`
+   - **Balance Proof:** $\sum \text{DEBIT} = \text{gross}$, $\sum \text{CREDIT} = \text{provider\_fee} + \text{net} = \text{gross}$. Net settled cash mirrored at provider equals `-(COLLECTION_CLEARING + PROVIDER_FEE_WITHHELD) = net_amount_kobo`, matching `USER:NON_SALARY_HOLD`.
+2. **Salary Classification (`CREDIT_CLASSIFIED_AS_SALARY` — `OD-02` `ACCEPTED`):** Never re-posts `gross` or `fee`:
+   - `DEBIT  USER:NON_SALARY_HOLD` : `net_amount_kobo`
+   - `CREDIT USER:SALARY_CLEARING` : `net_amount_kobo`
+   - Under approved `OD-02`, settled DVA inflows (`charge.success` matching an active `virtual_accounts.account_number` or `is_admin_test_payin`) post `UNCLASSIFIED_CREDIT_RECEIVED` and **auto-promote in the same ACID transaction** via `CREDIT_CLASSIFIED_AS_SALARY` (`classification = 'CONFIRMED_SALARY'`, `status = 'CONFIRMED'`, `unallocated_available_kobo = net_amount_kobo`), triggering the `AUTOMATIC` split. `USER:NON_SALARY_HOLD` and `POST /api/v1/collections/salary-payments/{id}/classify` remain intact for manual audit/override.
+3. **Internal Wallet Allocation (`WALLET_ALLOCATION`)**:
+   - `DEBIT  USER:SALARY_CLEARING` : `amount_kobo`
+   - `CREDIT USER:USER_SAVINGS` : `amount_kobo` *(decrements source `unallocated_available_kobo`; allocated permanently, not pending; never automatically reversed if an unrelated payout fails)*.
+4. **External Payout Reservation (`PAYOUT_RESERVED`)**:
+   - `DEBIT  USER:SALARY_CLEARING` : `amount_kobo`
+   - `CREDIT USER:PAYOUT_IN_TRANSIT` : `amount_kobo` *(decrements source `unallocated_available_kobo`; pending-committed and locked against reuse)*.
+5. **Payout Settlement (`PAYOUT_SETTLED`)**:
+   - `DEBIT  USER:PAYOUT_IN_TRANSIT` : `amount_kobo`
+   - `CREDIT SYSTEM:EXTERNAL_SETTLEMENT_CONTROL` : `amount_kobo` *(no change to `SALARY_CLEARING` or `unallocated_available_kobo`)*.
+   - *(If Paystack charges outbound `payout_transfers.fee_kobo > 0` borne by PaySplit: separate balanced journal `OUTBOUND_PROVIDER_FEE`: `DEBIT SYSTEM:PROVIDER_FEE_EXPENSE -> CREDIT SYSTEM:EXTERNAL_SETTLEMENT_CONTROL`.)*
+6. **Pre-Settlement Failure (`FAILED` -> `PAYOUT_REVERSED`)**:
+   - `DEBIT  USER:PAYOUT_IN_TRANSIT` : `reversal_amount_kobo`
+   - `CREDIT USER:SALARY_CLEARING` : `reversal_amount_kobo` *(restores source `unallocated_available_kobo` via `payout_reversal_funding_restorations`)*.
+7. **Post-Settlement Full or Partial Reversal (`SUCCESS | PARTIALLY_REVERSED -> PARTIALLY_REVERSED | REVERSED` -> `PAYOUT_REVERSED`)**:
+   - `DEBIT  SYSTEM:EXTERNAL_SETTLEMENT_CONTROL` : `reversal_amount_kobo`
+   - `CREDIT USER:SALARY_CLEARING` : `reversal_amount_kobo` *(restores source `unallocated_available_kobo` via `payout_reversal_funding_restorations`)*.
+8. **Wallet-to-Salary Movement (`FR-11` -> `WALLET_TO_SALARY` — `OD-05` `ACCEPTED`, Policy B):**
+   - `DEBIT  USER:USER_SAVINGS` : `amount_kobo`
+   - `CREDIT USER:SALARY_CLEARING` : `amount_kobo` *(no change to `COLLECTION_CLEARING`; zero double-counting of salary income)*.
+   - **Approved Policy B (`wallet_salary_returns`, `WALLET_TO_SALARY_MOVEMENT_ENABLED=true`):** Inserts `wallet_salary_returns` (`unallocated_available_kobo = amount_kobo`, `source_wallet_id` composite-FK constrained to user's `USER_SAVINGS`), preserving historical `salary_payments.net_amount_kobo` and `salary_payments.unallocated_available_kobo` untouched. Later allocations drawing from `wallet_salary_returns` record `split_execution_funding_sources(funding_source_type = 'WALLET_SALARY_RETURN', wallet_salary_return_id = r.id, salary_payment_id = NULL)`.
+9. **Chargeback / Refund (`COLLECTION_REFUND`)** — handles confirmed salary AND non-salary holds separately **without requiring any payout, execution, or reversal row**:
+   - **Policy Constraint:** PaySplit **never** absorbs a chargeback shortfall by forcing any user wallet negative (`USER` `balance_kobo >= 0`) and never silently debits other funds without an explicit approved accounting policy / authorized recovery (`FINANCE_ADMIN` + step-up).
+   - **Case 9a — Unclassified / Non-Salary Credit (`classification IN ('PENDING_CLASSIFICATION', 'NON_SALARY_CREDIT')`, held in `USER:NON_SALARY_HOLD`):**
+     - Do **not** read `salary_payments.unallocated_available_kobo` (which is `0`). Compute `prior_refunded = COALESCE(SUM(collection_refund_events.recovered_from_user_kobo), 0)` for `salary_payment_id`, `recoverable = min(refund_kobo, USER:NON_SALARY_HOLD.balance_kobo, salary_payment.net_amount_kobo - prior_refunded)`, and `shortfall = refund_kobo - recoverable`.
+     - Journal: `DEBIT USER:NON_SALARY_HOLD` (`recoverable`, if `> 0`) + `DEBIT SYSTEM:RECONCILIATION_SUSPENSE` (`shortfall`, if `> 0`) -> `CREDIT SYSTEM:COLLECTION_CLEARING` (`refund_kobo`). *(If Paystack also rebates incoming `provider_fee_kobo`, a separate fee-rebate line `DEBIT SYSTEM:PROVIDER_FEE_WITHHELD -> CREDIT SYSTEM:COLLECTION_CLEARING` keeps `gross = net + fee` balanced.)*
+     - Inserts immutable `collection_refund_events(salary_payment_id, gross_refund_kobo = refund_kobo, recovered_from_user_kobo = recoverable, shortfall_suspense_kobo = shortfall, journal_id)`. If `shortfall > 0`, inserts `reconciliation_conflicts(conflict_type = 'NON_SALARY_CHARGEBACK_SHORTFALL', salary_payment_id, collection_refund_event_id)` with payout/execution/restoration FKs strictly `NULL`.
+   - **Case 9b — Confirmed Salary (`classification = 'CONFIRMED_SALARY'`, held in `USER:SALARY_CLEARING`):**
+     - Compute `recoverable = min(refund_kobo, salary_payment.unallocated_available_kobo, USER:SALARY_CLEARING.balance_kobo)` and `shortfall = refund_kobo - recoverable`.
+     - If `recoverable > 0`: `DEBIT USER:SALARY_CLEARING` (`recoverable`), decrement `salary_payments.unallocated_available_kobo`, and insert `salary_funding_adjustments(adjustment_type = 'CHARGEBACK_OR_REFUND', amount_kobo = recoverable)`.
+     - If `shortfall > 0` (funds already allocated or paid out): `DEBIT SYSTEM:RECONCILIATION_SUSPENSE` (`shortfall`) and insert `reconciliation_conflicts(conflict_type = 'SALARY_CHARGEBACK_SHORTFALL', salary_payment_id, collection_refund_event_id)` with payout/execution/restoration FKs strictly `NULL`.
+     - Always `CREDIT SYSTEM:COLLECTION_CLEARING` (`refund_kobo`) and insert `collection_refund_events`.
+10. **Contradictory Settlement & Admin Shortfall Resolution (`RECONCILIATION_DISCREPANCY` / `RECONCILIATION_RESOLVED`)**:
+    - Discrepancy (`PAYOUT_CONTRADICTION`): `DEBIT SYSTEM:RECONCILIATION_SUSPENSE` -> `CREDIT SYSTEM:EXTERNAL_SETTLEMENT_CONTROL`.
+    - Resolution (applies to `PAYOUT_CONTRADICTION`, `SALARY_CHARGEBACK_SHORTFALL`, and `NON_SALARY_CHARGEBACK_SHORTFALL`):
+      - Provider refund/claim: `DEBIT SYSTEM:PROVIDER_RECEIVABLE -> CREDIT SYSTEM:RECONCILIATION_SUSPENSE`.
+      - Authorized user recovery (requires `USER:SALARY_CLEARING.balance_kobo >= amount_kobo`, target source `unallocated_available_kobo >= amount_kobo`, and explicit user-consent/policy basis): in **one single ACID transaction** under canonical locks (`1 -> 3 -> 4 -> 10 -> 11 -> 12`), locks the attributed `salary_payments` (#3) or `wallet_salary_returns` (#4) row and `USER:SALARY_CLEARING` (#12), verifies matching source type/ID/ownership against the conflict (`PAYOUT_CONTRADICTION` restoration/funding source or `SALARY_CHARGEBACK_SHORTFALL` salary payment), posts `RECONCILIATION_RESOLVED` (`DEBIT USER:SALARY_CLEARING -> CREDIT SYSTEM:RECONCILIATION_SUSPENSE`), decrements the source's `unallocated_available_kobo` (never below `0`), transitions `reconciliation_conflicts.status -> 'RESOLVED_USER_RECOVERY'`, and inserts an immutable `salary_funding_adjustments` record (`adjustment_type = 'CONFLICT_USER_RECOVERY'`, `funding_source_type = 'SALARY_PAYMENT' | 'WALLET_SALARY_RETURN'`, `reconciliation_conflict_id = c.id`).
+      - Platform loss write-off: `DEBIT SYSTEM:PLATFORM_LOSS_WRITEOFF -> CREDIT SYSTEM:RECONCILIATION_SUSPENSE`.
 
-5. **`kyc_verifications`**
-   - `id` (UUID PK), `user_id` (FK -> `users.id`)
-   - `country_code` (CHAR(2) NOT NULL DEFAULT `'NG'`)
-   - `provider` (VARCHAR NOT NULL — e.g. `'dojah'`)
-   - `id_type` (ENUM `'BVN' | 'NIN' | 'PASSPORT' | 'NATIONAL_ID'`)
-   - `id_number_hash` (TEXT NOT NULL — keyed HMAC-SHA256 hash; never raw BVN/NIN)
-   - `id_number_masked` (VARCHAR NOT NULL — e.g. `'***8901'`)
-   - `international_fields_json` (JSONB NULL) *(supports international verification metadata where supported)*
-   - `liveness_required` (BOOLEAN NOT NULL DEFAULT TRUE)
-   - `liveness_passed` (BOOLEAN NOT NULL DEFAULT FALSE)
-   - `status` (ENUM `'PENDING' | 'VERIFIED' | 'REJECTED'`)
-   - `provider_reference` (VARCHAR UNIQUE NULL)
-   - `rejection_reason` (TEXT NULL)
-   - `verified_at` (TIMESTAMPTZ NULL), `created_at`
+### 3.2 Complete Per-Salary, Unlinked-Return & Wallet Accounting Equations
+Every symbol below corresponds directly to a persisted column or deterministic aggregate over persisted tables:
 
-### 3.2 Virtual Accounts, Wallets, Beneficiaries & Rules
-6. **`virtual_accounts`**
-   - `id` (UUID PK), `user_id` (FK -> `users.id`)
-   - `provider` (VARCHAR NOT NULL — `'paystack'`)
-   - `provider_customer_code` (VARCHAR NOT NULL)
-   - `provider_account_id` (VARCHAR UNIQUE NOT NULL)
-   - `account_number` (VARCHAR NOT NULL), `bank_name` (VARCHAR NOT NULL), `bank_slug` (VARCHAR NOT NULL)
-   - `status` (ENUM `'ACTIVE' | 'INACTIVE'`), `created_at`
+For each confirmed `salary_payment` $s$ (`classification = 'CONFIRMED_SALARY'`):
+- $N_s = \text{salary\_payments.net\_amount\_kobo}$: Net settled credit moved into `USER:SALARY_CLEARING` at `CREDIT_CLASSIFIED_AS_SALARY` (immutable historical principal).
+- $\text{unallocated\_available\_kobo}_s = \text{salary\_payments.unallocated\_available\_kobo}$: Current unallocated balance remaining from $s$ in `USER:SALARY_CLEARING` (initialized to $N_s$ at classification; updated only in locked ACID transactions).
+- $D_s = \sum \text{split\_execution\_funding\_sources.amount\_drawn\_kobo}$ where `funding_source_type = 'SALARY_PAYMENT' AND salary_payment_id = s.id` (cumulative draws committed by `WALLET_ALLOCATION` or `PAYOUT_RESERVED` in Split Execution Tx 1).
+- $R_s = \sum \text{payout\_reversal\_funding\_restorations.restored\_amount\_kobo}$ where `funding_source_type = 'SALARY_PAYMENT' AND salary_payment_id = s.id` (cumulative reversals/failures restored via `PAYOUT_REVERSED`; $0 \le R_s \le D_s$).
+- $C_s = \sum \text{salary\_funding\_adjustments.amount\_kobo}$ where `funding_source_type = 'SALARY_PAYMENT' AND salary_payment_id = s.id AND adjustment_type IN ('CHARGEBACK_OR_REFUND', 'CONFLICT_USER_RECOVERY')` (cumulative recoverable chargebacks or authorized conflict recoveries deducted from $s$; unrecovered shortfalls sit in `SYSTEM:RECONCILIATION_SUSPENSE`, not in $C_s$).
+- $W_s = \sum \text{salary\_funding\_adjustments.amount\_kobo}$ where `funding_source_type = 'SALARY_PAYMENT' AND salary_payment_id = s.id AND adjustment_type = 'WALLET_TO_SALARY_RETURN'` (cumulative linked wallet-to-salary returns under `FR-11` Policy A; strictly `0` under approved `OD-05` Policy B using unlinked `wallet_salary_returns`).
 
-7. **`wallets`**
-   - `id` (UUID PK), `user_id` (UUID NULL FK -> `users.id` — `NULL` for system control accounts)
-   - `wallet_type` (ENUM `'SALARY_CLEARING' | 'USER_SAVINGS' | 'PAYOUT_IN_TRANSIT' | 'COLLECTION_CLEARING' | 'EXTERNAL_SETTLEMENT_CONTROL' | 'PLATFORM_FEE' | 'RECONCILIATION_SUSPENSE' | 'PROVIDER_RECEIVABLE' | 'PLATFORM_LOSS_WRITEOFF'`)
-   - `category` (ENUM `'SYSTEM' | 'SAVINGS' | 'EMERGENCY' | 'RENT' | 'BILLS' | 'INVESTMENT' | 'TAX' | 'CUSTOM'`)
-   - `name` (VARCHAR NOT NULL)
-   - `target_amount_kobo` (BIGINT NULL, `CHECK (target_amount_kobo IS NULL OR target_amount_kobo > 0)`) *(optional savings target)*
-   - `currency` (CHAR(3) NOT NULL DEFAULT `'NGN'`)
-   - `balance_kobo` (BIGINT NOT NULL DEFAULT 0, `CHECK (user_id IS NULL OR balance_kobo >= 0)`)
-   - `deleted_at` (TIMESTAMPTZ NULL) *(delete/archive requires locked check: `balance_kobo = 0` and zero non-deleted `allocation_rules`)*
-   - `created_at`, `updated_at`
-   - Partial Unique Indexes:
-     - `UNIQUE (wallet_type) WHERE user_id IS NULL` *(singleton system control & reconciliation accounts)*
-     - `UNIQUE (user_id, wallet_type) WHERE wallet_type IN ('SALARY_CLEARING', 'PAYOUT_IN_TRANSIT') AND deleted_at IS NULL`
-     - `UNIQUE (user_id, name) WHERE wallet_type = 'USER_SAVINGS' AND deleted_at IS NULL`
+$$\text{unallocated\_available\_kobo}_s + (D_s - R_s) + C_s = N_s + W_s$$
 
-8. **`beneficiaries`**
-   - `id` (UUID PK), `user_id` (FK -> `users.id`)
-   - `label` (VARCHAR NOT NULL)
-   - `bank_code` (VARCHAR NOT NULL), `bank_name` (VARCHAR NOT NULL)
-   - `account_number_hash` (TEXT NOT NULL) *(keyed HMAC-SHA256 hash for dedup)*
-   - `account_number_masked` (VARCHAR(16) NOT NULL) *(e.g. `'******7890'` returned in all API responses)*
-   - `account_name` (VARCHAR NOT NULL)
-   - `provider` (VARCHAR NOT NULL DEFAULT `'paystack'`)
-   - `provider_recipient_code` (VARCHAR NOT NULL) *(used for Paystack `POST /transfer`; raw NUBAN need not be stored plaintext)*
-   - `is_active` (BOOLEAN NOT NULL DEFAULT TRUE)
-   - `deleted_at` (TIMESTAMPTZ NULL) *(preserves historical executions & transfers)*
-   - `created_at`, `updated_at`
-   - Partial Unique Index: `UNIQUE (user_id, bank_code, account_number_hash) WHERE deleted_at IS NULL`
+For each unlinked wallet-to-salary return $r \in \text{wallet\_salary\_returns}$ (`FR-11` Policy B, preserving `salary_payments` untouched):
+- $A_r = \text{wallet\_salary\_returns.amount\_kobo}$ (credited to `USER:SALARY_CLEARING` via `WALLET_TO_SALARY`).
+- $\text{unallocated\_available\_kobo}_r = \text{wallet\_salary\_returns.unallocated\_available\_kobo}$.
+- $D_r = \sum \text{split\_execution\_funding\_sources.amount\_drawn\_kobo}$ where `funding_source_type = 'WALLET_SALARY_RETURN' AND wallet_salary_return_id = r.id`.
+- $R_r = \sum \text{payout\_reversal\_funding\_restorations.restored\_amount\_kobo}$ where `funding_source_type = 'WALLET_SALARY_RETURN' AND wallet_salary_return_id = r.id`.
+- $C_r = \sum \text{salary\_funding\_adjustments.amount\_kobo}$ where `funding_source_type = 'WALLET_SALARY_RETURN' AND wallet_salary_return_id = r.id AND adjustment_type = 'CONFLICT_USER_RECOVERY'`.
 
-9. **`allocation_rules`**
-   - `id` (UUID PK), `user_id` (FK -> `users.id`)
-   - `name` (VARCHAR NOT NULL)
-   - `target_type` (ENUM `'WALLET' | 'BENEFICIARY'`)
-   - `target_wallet_id` (UUID NULL FK -> `wallets.id`)
-   - `target_beneficiary_id` (UUID NULL FK -> `beneficiaries.id`)
-   - `allocation_type` (ENUM `'FIXED' | 'PERCENTAGE'`)
-   - `fixed_amount_kobo` (BIGINT NULL, `CHECK (fixed_amount_kobo IS NULL OR fixed_amount_kobo > 0)`)
-   - `percentage_bps` (INTEGER NULL, `CHECK (percentage_bps IS NULL OR (percentage_bps >= 1 AND percentage_bps <= 10000))`)
-   - `priority` (SMALLINT NOT NULL, `CHECK (priority >= 1 AND priority <= 10)`)
-   - `status` (ENUM `'DRAFT' | 'ACTIVE' | 'PAUSED' | 'ARCHIVED'`) *(requires explicit review/confirmation to transition `DRAFT -> ACTIVE`)*
-   - `confirmed_at` (TIMESTAMPTZ NULL)
-   - `deleted_at` (TIMESTAMPTZ NULL)
-   - `created_at`, `updated_at`
-   - Constraints:
-     - Exclusive target check (`WALLET` xor `BENEFICIARY`)
-     - Exclusive amount check (`FIXED` xor `PERCENTAGE`)
-     - Partial Unique Indexes enforcing **one rule per destination**:
-       - `UNIQUE (user_id, target_wallet_id) WHERE target_wallet_id IS NOT NULL AND deleted_at IS NULL`
-       - `UNIQUE (user_id, target_beneficiary_id) WHERE target_beneficiary_id IS NOT NULL AND deleted_at IS NULL`
+$$\text{unallocated\_available\_kobo}_r + (D_r - R_r) + C_r = A_r$$
 
-### 3.3 Salary Payments, Split Executions & Double-Entry Ledger
-10. **`salary_payments`**
-    - `id` (UUID PK), `user_id` (FK -> `users.id`), `virtual_account_id` (FK -> `virtual_accounts.id`)
-    - `provider` (VARCHAR NOT NULL), `provider_reference` (VARCHAR NOT NULL)
-    - `gross_amount_kobo` (BIGINT NOT NULL, `CHECK (gross_amount_kobo > 0)`)
-    - `provider_fee_kobo` (BIGINT NOT NULL DEFAULT 0, `CHECK (provider_fee_kobo >= 0)`)
-    - `net_amount_kobo` (BIGINT NOT NULL, `CHECK (net_amount_kobo > 0)`)
-    - `unallocated_available_kobo` (BIGINT NOT NULL, `CHECK (unallocated_available_kobo >= 0 AND unallocated_available_kobo <= net_amount_kobo)`)
-    - `classification` (ENUM `'PENDING_CLASSIFICATION' | 'CONFIRMED_SALARY' | 'NON_SALARY_CREDIT'`)
-    - `status` (ENUM `'PENDING_PROVIDER' | 'CONFIRMED' | 'REVERSED' | 'REJECTED'`)
-    - `is_admin_test_payin` (BOOLEAN NOT NULL DEFAULT FALSE)
-    - `initiated_by_admin_id` (UUID NULL FK -> `users.id`)
-    - `confirmed_at` (TIMESTAMPTZ NULL), `created_at`
-    - Constraint: `UNIQUE (provider, provider_reference)`
-
-11. **`split_executions`**
-    - `id` (UUID PK), `user_id` (FK -> `users.id`)
-    - `salary_payment_id` (UUID NULL FK -> `salary_payments.id`) *(populated for `AUTOMATIC` or single-salary `MANUAL`)*
-    - `execution_mode` (ENUM `'AUTOMATIC' | 'MANUAL'`)
-    - `idempotency_key` (VARCHAR UNIQUE NOT NULL)
-    - `total_available_before_kobo` (BIGINT NOT NULL)
-    - `total_allocated_kobo` (BIGINT NOT NULL)
-    - `unallocated_remainder_kobo` (BIGINT NOT NULL)
-    - `applied_count` (INTEGER NOT NULL), `skipped_count` (INTEGER NOT NULL), `failed_count` (INTEGER NOT NULL DEFAULT 0)
-    - `status` (ENUM `'PENDING' | 'SUCCESSFUL' | 'PARTIALLY_COMPLETED' | 'FAILED'`)
-    - `executed_at` (TIMESTAMPTZ NOT NULL), `updated_at`
-    - Partial Unique Index: `UNIQUE (salary_payment_id) WHERE execution_mode = 'AUTOMATIC'` *(at most one automatic execution per salary payment; manual `Run Now` executions remain allowed)*
-
-12. **`split_execution_funding_sources`**
-    - `id` (UUID PK)
-    - `split_execution_id` (FK -> `split_executions.id`)
-    - `salary_payment_id` (FK -> `salary_payments.id`)
-    - `amount_drawn_kobo` (BIGINT NOT NULL, `CHECK (amount_drawn_kobo > 0)`)
-    - `restored_kobo` (BIGINT NOT NULL DEFAULT 0, `CHECK (restored_kobo >= 0 AND restored_kobo <= amount_drawn_kobo)`) *(tracks compensating reversal restorations so `unallocated_available_kobo` never exceeds `net_amount_kobo`)*
-    - `original_salary_kobo_snapshot` (BIGINT NOT NULL)
-    - `created_at`
-
-13. **`split_execution_items`**
-    - `id` (UUID PK), `split_execution_id` (FK -> `split_executions.id`), `allocation_rule_id` (FK -> `allocation_rules.id`)
-    - `rule_priority_snapshot` (SMALLINT NOT NULL)
-    - `allocation_type_snapshot` (ENUM `'FIXED' | 'PERCENTAGE'`)
-    - `computed_amount_kobo` (BIGINT NOT NULL, `CHECK (computed_amount_kobo >= 0)`)
-    - `status` (ENUM `'APPLIED' | 'SKIPPED_INSUFFICIENT_FUNDS' | 'PENDING' | 'FAILED'`)
-    - `skip_reason` (VARCHAR NULL), `failure_reason` (VARCHAR NULL)
-    - `created_at`, `updated_at`
-
-14. **`ledger_journals`**
-    - `id` (UUID PK), `idempotency_key` (VARCHAR UNIQUE NOT NULL)
-    - `event_type` (ENUM `'SALARY_CONFIRMED' | 'WALLET_ALLOCATION' | 'WALLET_TO_SALARY' | 'PAYOUT_RESERVED' | 'PAYOUT_SETTLED' | 'PAYOUT_REVERSED' | 'PROVIDER_FEE' | 'COLLECTION_REFUND' | 'RECONCILIATION_DISCREPANCY' | 'RECONCILIATION_RESOLVED'`)
-    - `reference_type` (VARCHAR NOT NULL), `reference_id` (UUID NOT NULL)
-    - `description` (TEXT NOT NULL), `created_at` (TIMESTAMPTZ NOT NULL)
-
-15. **`ledger_entries`**
-    - `id` (UUID PK), `journal_id` (FK -> `ledger_journals.id`), `wallet_id` (FK -> `wallets.id`)
-    - `direction` (ENUM `'DEBIT' | 'CREDIT'`)
-    - `amount_kobo` (BIGINT NOT NULL, `CHECK (amount_kobo > 0)`)
-    - `balance_after_kobo` (BIGINT NOT NULL), `created_at` (TIMESTAMPTZ NOT NULL)
-
-### 3.4 Payouts, Webhooks, Notifications & Audit
-16. **`payout_transfers`**
-    - `id` (UUID PK), `split_execution_item_id` (UUID UNIQUE NOT NULL FK -> `split_execution_items.id`)
-    - `user_id` (FK -> `users.id`), `beneficiary_id` (FK -> `beneficiaries.id`)
-    - `amount_kobo` (BIGINT NOT NULL, `CHECK (amount_kobo > 0)`)
-    - `fee_kobo` (BIGINT NOT NULL DEFAULT 0, `CHECK (fee_kobo >= 0)`)
-    - `idempotency_reference` (VARCHAR UNIQUE NOT NULL)
-    - `provider` (VARCHAR NOT NULL DEFAULT `'paystack'`), `provider_transfer_code` (VARCHAR NULL)
-    - `status` (ENUM `'INITIATED' | 'OTP_REQUIRED' | 'PENDING' | 'UNCERTAIN' | 'SUCCESS' | 'FAILED' | 'REVERSED' | 'RECONCILIATION_CONFLICT'`)
-    - `failure_reason` (TEXT NULL)
-    - `reversal_journal_id` (UUID NULL UNIQUE FK -> `ledger_journals.id`) *(ensures at most one compensating reversal journal per transfer)*
-    - `last_reconciled_at` (TIMESTAMPTZ NULL), `created_at`, `updated_at`
-
-17. **`webhook_events`**
-    - `id` (UUID PK), `provider` (VARCHAR NOT NULL), `provider_event_key` (VARCHAR NOT NULL), `event_type` (VARCHAR NOT NULL)
-    - `signature_valid` (BOOLEAN NOT NULL)
-    - `processing_status` (ENUM `'RECEIVED' | 'PROCESSED' | 'IGNORED_DUPLICATE' | 'REJECTED_INVALID_SIG' | 'FAILED'`)
-    - `payload_json` (JSONB NOT NULL), `error_message` (TEXT NULL), `received_at`, `processed_at`
-    - Constraint: `UNIQUE (provider, provider_event_key)`
-
-18. **`reconciliation_conflicts`** *(tracks contradictory post-restoration provider outcomes without modifying historical entries)*
-    - `id` (UUID PK)
-    - `payout_transfer_id` (UUID UNIQUE NOT NULL FK -> `payout_transfers.id`)
-    - `split_execution_id` (UUID NOT NULL FK -> `split_executions.id`) *(links to `split_execution_funding_sources` via `split_execution_id`)*
-    - `restoration_journal_id` (UUID NOT NULL FK -> `ledger_journals.id`) *(original `PAYOUT_REVERSED` journal)*
-    - `suspense_journal_id` (UUID NOT NULL UNIQUE FK -> `ledger_journals.id`) *(immediate `RECONCILIATION_DISCREPANCY` posting)*
-    - `resolution_journal_id` (UUID NULL UNIQUE FK -> `ledger_journals.id`) *(Admin resolution compensating journal)*
-    - `contradictory_webhook_event_id` (UUID NULL FK -> `webhook_events.id`)
-    - `provider_evidence_json` (JSONB NOT NULL) *(verify API / webhook payload proving provider settlement)*
-    - `discrepancy_amount_kobo` (BIGINT NOT NULL, `CHECK (discrepancy_amount_kobo > 0)`)
-    - `status` (ENUM `'OPEN' | 'UNDER_INVESTIGATION' | 'RESOLVED_PROVIDER_REFUND' | 'RESOLVED_USER_RECOVERY' | 'RESOLVED_PLATFORM_WRITEOFF'`)
-    - `resolution_notes` (TEXT NULL)
-    - `resolved_by_admin_id` (UUID NULL FK -> `users.id`)
-    - `detected_at` (TIMESTAMPTZ NOT NULL), `resolved_at` (TIMESTAMPTZ NULL)
-
-19. **`notifications`**
-    - `id` (UUID PK), `user_id` (FK -> `users.id`), `channel` (ENUM `'EMAIL' | 'IN_APP'`), `event_type` (VARCHAR NOT NULL)
-    - `title` (VARCHAR NOT NULL), `body` (TEXT NOT NULL), `delivery_status` (ENUM `'PENDING' | 'SENT' | 'FAILED'`), `read_at` (TIMESTAMPTZ NULL), `created_at`
-
-20. **`audit_logs`**
-    - `id` (UUID PK), `actor_user_id` (UUID NULL FK -> `users.id`), `actor_type` (ENUM `'USER' | 'ADMIN' | 'SYSTEM' | 'WEBHOOK'`)
-    - `action` (VARCHAR NOT NULL), `resource_type` (VARCHAR NOT NULL), `resource_id` (VARCHAR NOT NULL)
-    - `ip_address` (INET NULL), `request_id` (VARCHAR NULL), `details_json` (JSONB NOT NULL DEFAULT `'{}'`), `created_at`
+Across the user's `USER:SALARY_CLEARING` and `USER:NON_SALARY_HOLD` wallets (reconciled directly against `ledger_entries` `SUM(CREDIT) - SUM(DEBIT)`):
+$$\text{USER:SALARY\_CLEARING.balance\_kobo} = \sum_{s \in \text{CONFIRMED\_SALARY}} \text{unallocated\_available\_kobo}_s + \sum_{r \in \text{wallet\_salary\_returns}} \text{unallocated\_available\_kobo}_r$$
+$$\text{USER:NON\_SALARY\_HOLD.balance\_kobo} = \sum_{s \in \text{PENDING\_CLASSIFICATION} \cup \text{NON\_SALARY\_CREDIT}} \left(N_s - \sum_{e \in \text{collection\_refund\_events}(s)} e.\text{recovered\_from\_user\_kobo}\right)$$
 
 ---
 
-## 4. Double-Entry Ledger Posting Model
+## 4. Canonical Global Financial Lock Order & Explicit vs. Implicit Lock Audit
 
-| Event | Debit Wallet | Credit Wallet | Effect on User Balances |
+Every multi-row financial transaction acquires explicit `SELECT ... FOR UPDATE` row locks **strictly in the single 12-table global ascending order below** (ordered by `id ASC` when locking multiple rows of the same table; webhook ingress rows, when processed synchronously or claimed by a single handler, precede `1..12` as step `0`):
+
+> **Explicit Lock Order:**
+> (`0. webhook_events` single-row claim if inline) -> `1. users (id ASC)` -> `2. virtual_accounts (id ASC)` -> `3. salary_payments (id ASC)` -> `4. wallet_salary_returns (id ASC)` -> `5. allocation_rules (id ASC)` -> `6. beneficiaries (id ASC)` -> `7. split_executions (id ASC)` -> `8. split_execution_items (id ASC)` -> `9. split_execution_funding_sources (id ASC)` -> `10. payout_transfers (id ASC)` -> `11. reconciliation_conflicts (id ASC)` -> `12. wallets (id ASC)`
+
+### Explicit Application Locks, Insertion Order & Implicit PostgreSQL Lock Audit
+Every locking or inserting financial transaction must respect five distinct lock/contention mechanisms (do **not** conflate existing-row locks with newly inserted tuples or index waits):
+
+1. **Existing-Row Explicit Locks (`0..12`, `SELECT ... FOR UPDATE`, `id ASC`):** Acquired explicitly by application SQL on already-committed rows *before* any `UPDATE` or child `INSERT`.
+   - *Intentionally Excluded from `1..12` Explicit Locks:* `idempotency_records` (short standalone pre/post transactions), `outbox_jobs` (claimed by pollers in standalone `FOR UPDATE SKIP LOCKED` transactions holding zero `1..12` locks), and immutable append-only log/event tables (`ledger_journals`, `ledger_entries`, `collection_refund_events`, `payout_reversal_events`, `payout_reversal_funding_restorations`, `salary_funding_adjustments`, `audit_logs` — `INSERT`-only after parent locks are held).
+2. **Foreign-Key Implicit `FOR KEY SHARE` Locks:** Any `INSERT`/`UPDATE`/`DELETE` on a child table acquires implicit `FOR KEY SHARE` locks on every non-null referenced parent row (`users` #1, `virtual_accounts` #2, `salary_payments` #3, `wallet_salary_returns` #4, `allocation_rules` #5, `beneficiaries` #6, `split_executions` #7, `split_execution_items` #8, `split_execution_funding_sources` #9, `payout_transfers` #10, `reconciliation_conflicts` #11, `wallets` #12). Pre-locking mutable parent rows in canonical `0..12` order *before* executing child `INSERT`s ensures PostgreSQL already holds the stronger `FOR UPDATE` lock within the transaction rather than acquiring `FOR KEY SHARE` out of order.
+3. **Newly Inserted Rows & Topological Insertion Order:** Newly inserted rows are visible only to the inserting transaction until `COMMIT` (holding uncommitted row-exclusive lock on the new tuple itself) and therefore do not participate in cross-transaction `FOR UPDATE` lock trees prior to `COMMIT`. However, **child inserts must execute strictly in parent-to-child FK topological order** *after* all referenced existing rows are locked in `0..12` order (notably `ledger_journals` **before** `ledger_entries` and before `salary_payments` / `wallet_salary_returns` / `collection_refund_events` / `salary_funding_adjustments` / `payout_reversal_events` / `reconciliation_conflicts`, because all of those carry FKs to `ledger_journals`; `split_executions` **before** `split_execution_funding_sources` and `split_execution_items`; `split_execution_items` **before** `payout_transfers`; `payout_reversal_events` **before** `payout_reversal_funding_restorations`).
+4. **Unique-Index Insertion Contention:** Concurrent duplicate inserts (`webhook_events(provider, provider_event_key)`, `salary_payments(provider, provider_reference)`, `collection_refund_events(provider, provider_refund_reference)` / `(webhook_event_id)`, `split_executions(salary_payment_id) WHERE AUTOMATIC`, `payout_transfers(idempotency_reference)`, `payout_reversal_events(payout_transfer_id) WHERE is_full_reversal`, `payout_reversal_events(provider_reversal_reference)`, `idempotency_records`, `allocation_rules`, `beneficiaries`, `wallets`) serialize on B-tree index value insertion until the earlier transaction commits or aborts. Because all mutating workflows lock existing `#0`/`#2`/`#3`/`#5`/`#10`/`#12` parents first, unique-index blocking occurs cleanly on resource-creation races rather than reversing lock order.
+5. **Trigger-Generated Locks (`AFTER INSERT` & `COMMIT` Scans):**
+   - `AFTER INSERT` triggers on `payout_reversal_events` (#22) and `payout_reversal_funding_restorations` (#23) execute `SELECT ... FOR UPDATE` + `UPDATE` on `payout_transfers` (#10) and `split_execution_funding_sources` (#9). Workflows **must** pre-lock `#9 -> #10` inside `0..12` before inserting `#22`/`#23` so trigger locks only re-enter already-held locks.
+   - `DEFERRABLE INITIALLY DEFERRED` constraint triggers (`ledger_journals`, `ledger_entries`, `collection_refund_events`, `payout_transfers`, `payout_reversal_events`, `split_execution_funding_sources`, `payout_reversal_funding_restorations`) run validation reads at `COMMIT` within the already-serialized transaction.
+
+- **Deadlock Verification Status (Unverified):** Separating explicit existing-row locks (`0..12`, `id ASC`), parent-before-child insertion order, unique-index serialization, and trigger-lock alignment is the proposed deadlock-avoidance design. **Deadlock freedom is NOT claimed without actual PostgreSQL concurrency testing** under overlapping contending transactions.
+
+| Workflow | Unlocked Discovery | Explicit Existing-Row Locks (`0..12`, `id ASC`) | Topological Insertion Order (After Locks) & Post-Lock Revalidation |
 | :--- | :--- | :--- | :--- |
-| Salary Confirmed | `SYSTEM:COLLECTION_CLEARING` | `USER:SALARY_CLEARING` | `+net_amount_kobo` available in Salary Clearing |
-| Wallet Rule Applied | `USER:SALARY_CLEARING` | `USER:USER_SAVINGS` | Moves funds from Clearing to Savings Wallet |
-| Beneficiary Rule Applied (Tx 1) | `USER:SALARY_CLEARING` | `USER:PAYOUT_IN_TRANSIT` | Reserves funds from Clearing while payout processes |
-| Authoritative `transfer.success` | `USER:PAYOUT_IN_TRANSIT` | `SYSTEM:EXTERNAL_SETTLEMENT_CONTROL` | Settles reserved funds out of PaySplit |
-| Pre-settlement `FAILED` / `REVERSED` | `USER:PAYOUT_IN_TRANSIT` | `USER:SALARY_CLEARING` | Compensating reversal returns reserved funds to Salary Clearing & increments `restored_kobo` |
-| Post-settlement `SUCCESS -> REVERSED` | `SYSTEM:EXTERNAL_SETTLEMENT_CONTROL` | `USER:SALARY_CLEARING` | Compensating reversal returns settled funds to Salary Clearing & increments `restored_kobo` |
-| Contradictory `SUCCESS` after restoration | `SYSTEM:RECONCILIATION_SUSPENSE` | `SYSTEM:EXTERNAL_SETTLEMENT_CONTROL` | Quantifies external settlement exposure immediately without mutating historical entries or silently debiting user |
-| Admin Resolution: Provider Refund | `SYSTEM:PROVIDER_RECEIVABLE` (or `COLLECTION_CLEARING`) | `SYSTEM:RECONCILIATION_SUSPENSE` | Clears suspense when provider refunds/credits platform float |
-| Admin Resolution: Authorized User Recovery | `USER:SALARY_CLEARING` (only if `balance_kobo >= amount`) | `SYSTEM:RECONCILIATION_SUSPENSE` | Clears suspense via explicit authorized recovery preserving `balance_kobo >= 0` |
-| Admin Resolution: Platform Write-Off | `SYSTEM:PLATFORM_LOSS_WRITEOFF` | `SYSTEM:RECONCILIATION_SUSPENSE` | Absorbs unrecoverable discrepancy cleanly on platform expense account |
+| **Incoming Credit (`UNCLASSIFIED_CREDIT_RECEIVED`)** | — | `(0. webhook_events)` -> `2. virtual_accounts` -> `12. wallets (id ASC)` (`COLLECTION_CLEARING`, `PROVIDER_FEE_WITHHELD`, `NON_SALARY_HOLD`) | Reverify DVA active & unique `provider_reference`; `INSERT` `ledger_journals` -> `ledger_entries` -> `salary_payments` -> `outbox_jobs` (`UNIQUE (provider, provider_reference)` arbitrates duplicate ingress) |
+| **Salary Classification (`CREDIT_CLASSIFIED_AS_SALARY`)** | Lookup `salary_payment` | `2. virtual_accounts` -> `3. salary_payments` -> `12. wallets (id ASC)` (`NON_SALARY_HOLD`, `SALARY_CLEARING`) | Reverify `(classification, status) = ('PENDING_CLASSIFICATION', 'HELD_UNCLASSIFIED')`; `INSERT` `ledger_journals` -> `ledger_entries` -> (`outbox_jobs`) + `UPDATE` #3/#12 |
+| **Chargeback (`COLLECTION_REFUND`)** | Lookup `salary_payment` by `provider_reference` | `(0. webhook_events)` -> `2. virtual_accounts` -> `3. salary_payments` -> `12. wallets (id ASC)` (`NON_SALARY_HOLD`/`SALARY_CLEARING`, `COLLECTION_CLEARING`, `RECONCILIATION_SUSPENSE`) | Reverify prior `collection_refund_events` sum & wallet balance; `INSERT` `ledger_journals` -> `ledger_entries` -> `collection_refund_events` -> (`salary_funding_adjustments` if confirmed recoverable) -> (`reconciliation_conflicts` if shortfall `> 0`) -> (`notifications` -> `outbox_jobs`) |
+| **Rule Create / Edit / Confirm / Archive** | Lookup `allocation_rules`, destination | `1. users` -> `5. allocation_rules (id ASC)` -> `6. beneficiaries (id ASC)` -> `12. wallets (id ASC)` | Reverify KYC (for `ACTIVE`), 1-rule/destination, `deleted_at IS NULL`; `INSERT`/`UPDATE` `allocation_rules` -> `audit_logs` |
+| **Beneficiary Edit / Removal** | Lookup linked `allocation_rules` | `5. allocation_rules (id ASC)` -> `6. beneficiaries` | Reverify ownership, soft-delete or clear `provider_recipient_code` if bank changed; `UPDATE` #6 -> `INSERT audit_logs` |
+| **Wallet Deactivation / Archival (`DELETE /wallets/{id}`)** | Lookup linked `allocation_rules` | `5. allocation_rules (id ASC)` -> `12. wallets` | Reverify `balance_kobo = 0`, zero active/paused/draft `allocation_rules`, zero pending tx; `UPDATE` #12 -> `INSERT audit_logs` |
+| **Automatic Split / Manual `Run Now` + Payout Reservation (Tx 1)** | Lookup eligible sources & active rules (`priority ASC, created_at ASC, id ASC`) | `1. users` -> `3. salary_payments (id ASC)` -> (`4. wallet_salary_returns (id ASC)`) -> `5. allocation_rules (id ASC)` -> `6. beneficiaries (id ASC)` -> `12. wallets (id ASC)` (`SALARY_CLEARING`, `USER_SAVINGS`, `PAYOUT_IN_TRANSIT`) | Reverify KYC, availability, active rules under lock; `INSERT` `ledger_journals` -> `ledger_entries` -> `split_executions` -> `split_execution_funding_sources` -> `split_execution_items` -> `payout_transfers` -> `notifications` -> `outbox_jobs` (parent locks `#1,#3,#4,#5,#6,#12` cover FK `FOR KEY SHARE`) |
+| **Payout Submission Result (Tx 2)** | — | `8. split_execution_items` -> `10. payout_transfers` | Preserve terminal/reversal state if webhook/reconciler already updated #10; `UPDATE` #10 -> (`outbox_jobs` conditional fenced update) |
+| **Payout Settlement (`SUCCESS`)** | Lookup `split_execution_id` | `7. split_executions` -> `8. split_execution_items` -> `10. payout_transfers` -> `12. wallets (id ASC)` (`PAYOUT_IN_TRANSIT`, `EXTERNAL_SETTLEMENT_CONTROL`, `PROVIDER_FEE_EXPENSE`) | Reverify #10 `status IN ('INITIATED', 'OTP_REQUIRED', 'PENDING', 'UNCERTAIN')`; if already `FAILED`/`REVERSED`/`PARTIALLY_REVERSED`, branch directly to Conflict Detection under held locks; otherwise `INSERT` `ledger_journals` -> `ledger_entries` -> (`notifications` -> `outbox_jobs`) + `UPDATE` #10 -> #8 -> #7 |
+| **Payout Failure / Reversal Restoration** | Unlocked `SELECT` resolves `salary_payment_id`s, `wallet_salary_return_id`s, `split_execution_id`, `item_id`, `funding_source_id`s, `wallet_id`s | `(0. webhook_events)` -> `3. salary_payments (id ASC)` -> `4. wallet_salary_returns (id ASC)` -> `7. split_executions` -> `8. split_execution_items` -> `9. split_execution_funding_sources (id ASC)` -> `10. payout_transfers` -> `12. wallets (id ASC)` | Pre-locks #9 & #10 before inserting children; `INSERT` `ledger_journals` -> `ledger_entries` -> `payout_reversal_events` *(triggers #10 lock/update)* -> `payout_reversal_funding_restorations` *(triggers #9 lock/update)* -> `notifications` -> `outbox_jobs` + `UPDATE` #3/#4/#8/#7/#10/#12 |
+| **Contradictory Conflict Detection** | Unlocked `SELECT` resolves `split_execution_id` & `restoration_event_id` | `(0. webhook_events)` -> `7. split_executions` -> `8. split_execution_items` -> `10. payout_transfers` -> `12. wallets (id ASC)` (`RECONCILIATION_SUSPENSE`, `EXTERNAL_SETTLEMENT_CONTROL`) | Reverify `status IN ('FAILED', 'REVERSED', 'PARTIALLY_REVERSED')` & no conflict for #10; `INSERT` `ledger_journals` -> `ledger_entries` -> `reconciliation_conflicts` -> (`notifications` -> `outbox_jobs`) + `UPDATE` #10/#12 |
+| **Conflict Resolution (`FINANCE_ADMIN`)** | Lookup conflict & linked payout/salary/return/restoration | `1. users` -> `3. salary_payments (id ASC)` -> `4. wallet_salary_returns (id ASC)` -> `10. payout_transfers` -> `11. reconciliation_conflicts` -> `12. wallets (id ASC)` | Reverify conflict `OPEN \| UNDER_INVESTIGATION`, matching source type/ID/ownership, `unallocated_available_kobo >= amount` & `SALARY_CLEARING >= amount` if `USER_RECOVERY`; `INSERT` `ledger_journals` -> `ledger_entries` -> (`salary_funding_adjustments` if `USER_RECOVERY`) -> `audit_logs` -> (`outbox_jobs`) + `UPDATE` #3/#4/#11/#12 in one ACID tx |
+| **Wallet-to-Salary Movement (`FR-11`)** | — | `1. users` -> (`3. salary_payments` if Policy A) -> `12. wallets (id ASC)` (`USER_SAVINGS`, `SALARY_CLEARING`) | Reverify `WALLET_TO_SALARY_MOVEMENT_ENABLED=true`, `kyc_status = 'APPROVED'`, `USER_SAVINGS.balance_kobo >= amount_kobo`; `INSERT` `ledger_journals` -> `ledger_entries` -> (`salary_funding_adjustments` Policy A \| `wallet_salary_returns` Policy B) -> `audit_logs` + `UPDATE` #3/#12 |
+
+*(Note: Any workflow performing unlocked discovery before lock acquisition must revalidate every FK relationship and precondition under locks `1..12` and abort/re-discover if upstream rows changed.)*
 
 ---
 
-## 5. Payout Transfer State Machine & Restoration Invariants
+## 5. Entities, Same-Workflow Constraints, Snapshots & Outbox Design (28 Entities)
+
+### 5.1 Identity, Compliance & Durable Outbox
+1. **`users`**: `id`, `email` (UNIQUE), `password_hash`, `first_name`, `last_name`, `country_code`, `phone`, `role` (`'USER' | 'ADMIN'`), `admin_tier` (`'STANDARD_ADMIN' | 'FINANCE_ADMIN'` NULL), `email_verified`, `kyc_status` (7-state PRD enum), `onboarding_step`, `expected_salary_day` (`1..31` NULL), `is_active`, `created_at`, `updated_at`.
+   - **Shared Admin Identity Constraint:** `CHECK ((role = 'USER' AND admin_tier IS NULL) OR (role = 'ADMIN' AND admin_tier IN ('STANDARD_ADMIN', 'FINANCE_ADMIN')))`. Administrators share `users` at the storage layer while `/api/v1/admin/auth/*` and `/api/v1/admin/*` routes strictly enforce `role = 'ADMIN'` and DB-fresh `admin_tier`.
+2. **`email_verification_tokens`**: `id`, `user_id` (FK), `token_hash` (UNIQUE), `expires_at`, `used_at`, `created_at`.
+3. **`password_reset_tokens`**: `id`, `user_id` (FK), **`portal_scope` (`VARCHAR NOT NULL CHECK (portal_scope IN ('USER', 'ADMIN'))`)**, `token_hash` (UNIQUE), `expires_at`, `used_at`, `created_at`. *(Enforces portal isolation so customer reset tokens cannot reset admin passwords and vice versa.)*
+4. **`refresh_sessions`**: `id`, `user_id` (FK), `family_id`, `token_hash` (UNIQUE), `replaced_by_session_id` (NULL FK -> `refresh_sessions`), `expires_at`, `revoked_at`, `revoked_reason`, `created_at`.
+5. **`kyc_verifications`**: `id`, `user_id` (FK), `country_code`, `provider`, `id_type`, `id_number_hash` (`KYC_HASH_PEPPER`), `hash_key_version`, `id_number_masked`, `international_fields_json`, `liveness_required`, `liveness_passed`, `challenge_code_required`, `status` (7-state PRD enum), `provider_reference` (UNIQUE NULL), `rejection_reason`, `verified_at`, `created_at`. *(Consent recorded; raw selfies/documents not stored in PostgreSQL.)*
+6. **`idempotency_records`**: `id`, `user_id` (NULL FK), `scope`, `idempotency_key`, `request_fingerprint_sha256`, `status` (`'IN_PROGRESS' | 'COMPLETED' | 'UNCERTAIN_PENDING_RECONCILIATION' | 'FAILED_BEFORE_DISPATCH'`), `linked_resource_id` (UUID NULL), `response_status_code`, `response_body_json`, `expires_at`, `created_at`.
+   - **Authenticated & Anonymous Uniqueness (No NULL-Duplicate Bypass):** PostgreSQL's default `UNIQUE (user_id, scope, idempotency_key)` treats `NULL != NULL`, which would permit duplicate anonymous records when `user_id IS NULL`. Enforce uniqueness across both authenticated and anonymous operations via two complementary partial unique indexes: `UNIQUE (user_id, scope, idempotency_key) WHERE user_id IS NOT NULL` and `UNIQUE (scope, idempotency_key) WHERE user_id IS NULL` *(equivalent to PostgreSQL 15+ `UNIQUE NULLS NOT DISTINCT (user_id, scope, idempotency_key)`)*. *(Distinct persisted state: `idempotency_records.status = 'UNCERTAIN_PENDING_RECONCILIATION'` is the separate persisted idempotency hold status entered on post-dispatch/Tx-1 timeout or ambiguous failure—never `FAILED_BEFORE_DISPATCH`—paired with `payout_transfers.status = 'UNCERTAIN'` on external transfers and API `409 UNCERTAIN_REQUIRES_RECONCILIATION` error responses until reconciled.)*
+7. **`outbox_jobs`** *(Crash-Safe Fenced Worker Claim, Lease Recovery, Retry/DLQ, Replay & Delivery Semantics)*:
+   - Columns: `id` (UUID PK), `job_type` (`'WEBHOOK_PROCESS' | 'EMAIL_DISPATCH' | 'PAYOUT_DISPATCH' | 'RECONCILIATION_CHECK' | 'MONTHLY_SUMMARY'`), `aggregate_type`, `aggregate_id`, `external_idempotency_key` (VARCHAR UNIQUE NOT NULL), `payload_json` (JSONB), `status` (`'PENDING' | 'PROCESSING' | 'COMPLETED' | 'DEAD_LETTER'`), `claim_generation` (`BIGINT NOT NULL DEFAULT 0`), `claim_fencing_token` (`UUID NULL`), `claimed_by_worker_id` (VARCHAR NULL), `claimed_at` (TIMESTAMPTZ NULL), `lease_expires_at` (TIMESTAMPTZ NULL), `attempt_count` (`INT NOT NULL DEFAULT 0`), `max_attempts` (`INT NOT NULL DEFAULT 5`), `next_retry_at` (`TIMESTAMPTZ NOT NULL`), `dead_lettered_at` (`TIMESTAMPTZ NULL`), `last_error` (`TEXT NULL`), `created_at`, `updated_at`.
+   - **Strict Status / Fencing / Lease / Attempt / Dead-Letter `CHECK` Constraints:**
+     - `CHECK (claim_generation >= 0)`
+     - `CHECK ((status = 'PROCESSING' AND claim_generation >= 1 AND claim_fencing_token IS NOT NULL AND claimed_by_worker_id IS NOT NULL AND claimed_at IS NOT NULL AND lease_expires_at IS NOT NULL) OR (status != 'PROCESSING' AND claim_fencing_token IS NULL AND claimed_by_worker_id IS NULL AND claimed_at IS NULL AND lease_expires_at IS NULL))`
+     - `CHECK (attempt_count >= 0 AND max_attempts >= 1 AND attempt_count <= max_attempts)`
+     - `CHECK ((status = 'DEAD_LETTER' AND dead_lettered_at IS NOT NULL) OR (status != 'DEAD_LETTER' AND dead_lettered_at IS NULL))`
+   - **Fenced Claim / Expired-Lease Reclaim & Conditional Finalization (Rejecting Stale Workers):**
+     1. First, sweep expired leases that reached `max_attempts`: `UPDATE outbox_jobs SET status = 'DEAD_LETTER', dead_lettered_at = NOW(), claim_fencing_token = NULL, claimed_by_worker_id = NULL, claimed_at = NULL, lease_expires_at = NULL, last_error = COALESCE(last_error, 'LEASE_EXPIRED_MAX_ATTEMPTS') WHERE status = 'PROCESSING' AND lease_expires_at < NOW() AND attempt_count >= max_attempts`.
+     2. Then claim eligible jobs (`(status = 'PENDING' AND next_retry_at <= NOW() AND attempt_count < max_attempts) OR (status = 'PROCESSING' AND lease_expires_at < NOW() AND attempt_count < max_attempts)`) via `FOR UPDATE SKIP LOCKED`, **incrementing `attempt_count = attempt_count + 1` and `claim_generation = claim_generation + 1` and issuing a fresh `claim_fencing_token`** (`UUIDv4`) on **every** claim or reclaim, with `status = 'PROCESSING'`, `claimed_by_worker_id`, `claimed_at = NOW()`, `lease_expires_at = NOW() + INTERVAL '60 seconds'`. Outbound HTTP timeouts are bounded strictly below lease duration (e.g., `<= 20s` vs `60s` lease).
+     3. **Conditional Worker Finalization & Explicit `NULL` Cleanup Out of `PROCESSING`:** Every transition **out of `PROCESSING`** (`COMPLETED`, retry `PENDING`, or `DEAD_LETTER` — including expired-lease sweeps) **must explicitly set `claim_fencing_token = NULL`, `claimed_by_worker_id = NULL`, `claimed_at = NULL`, and `lease_expires_at = NULL`** (enforced by the status/lease `CHECK` constraint), and every worker finalization `UPDATE` must match `WHERE id = :job_id AND status = 'PROCESSING' AND claim_generation = :claimed_generation AND claim_fencing_token = :claimed_fencing_token AND claimed_by_worker_id = :worker_id`. If `rowcount == 0`, the stale worker was superseded and aborts finalization (`STALE_WORKER_FENCED`).
+   - **Uncertain Payout Dispatch Hold & Reclaim Preservation (Critical):** Before dispatching `POST /transfer` (or if a `PAYOUT_DISPATCH` lease expires after possible HTTP transmission), any expired/ambiguous `PAYOUT_DISPATCH` forces/preserves `payout_transfers.status = 'UNCERTAIN'` and `idempotency_records.status = 'UNCERTAIN_PENDING_RECONCILIATION'`. **No retry or reclaimed execution may submit a second `POST /transfer` until `RECONCILIATION_CHECK` (`GET /transfer/verify/{reference}`) or a verified webhook reconciles the existing transfer.**
+   - **Dual-Trigger Outbox Draining & DB Boundaries:** `outbox_jobs` rows are inserted inside the originating financial transaction. To achieve low-latency dispatch while preserving durability on Render Free (`15 min` sleep), webhook ingress and `Run Now` confirm trigger an **immediate async in-process outbox drain** right after DB commit, while **`POST /api/v1/internal/worker/drain`** (`WORKER_CRON_SECRET`) handles crash recovery, overdue reconciliation, and Render sleep wakeups (`STAGE_1_PROBE_GATE` `OD-12`). Workers claim via `FOR UPDATE SKIP LOCKED`, execute external HTTP **outside any DB transaction or lock**, and finalize conditionally in a separate short DB transaction.
+   - **Exponential Backoff, Jitter & Terminal Failure:** On handled non-uncertain failure, if `attempt_count >= max_attempts`, conditionally transition to `DEAD_LETTER` (`dead_lettered_at = NOW()`, clearing all 4 lease/fencing columns to `NULL`, triggering admin alert). Otherwise conditionally reset to `PENDING` (clearing `claim_fencing_token`, `claimed_by_worker_id`, `claimed_at`, `lease_expires_at` to `NULL` while preserving `claim_generation`), and schedule `next_retry_at = NOW() + min(3600, 15 * 2^attempt_count) + rand(0..5)s`.
+   - **Audited Manual Replay:** Manual replay (`DEAD_LETTER -> PENDING`, `attempt_count = 0`, `dead_lettered_at = NULL`, `next_retry_at = NOW()`) requires `FINANCE_ADMIN` for financial/webhook jobs (`STANDARD_ADMIN`+ for email jobs), preserves `external_idempotency_key`, and records `audit_logs`.
+   - **At-Least-Once Delivery vs. Probe-Gated Provider Idempotency:** The outbox guarantees **at-least-once execution** only. Paystack `POST /transfer` relies on `reference = external_idempotency_key` + `GET /transfer/verify/{reference}` reconciliation (`STAGE_1_PROBE_GATE` `OD-01`). Email providers guarantee **at-least-once delivery only**.
+
+### 5.2 Virtual Accounts, Wallets, Beneficiaries & Rules (Same-Workflow & Ownership FKs)
+8. **`virtual_accounts`**: `id`, `user_id` (FK -> `users`), `provider`, `provider_customer_code`, `provider_account_id` (UNIQUE), `account_number`, `bank_name`, `bank_slug`, `status`, `created_at`. Constraint: `UNIQUE (id, user_id)`.
+9. **`wallets`**: `id`, `account_scope` (`'USER' | 'SYSTEM'`), `user_id` (FK NULL -> `users`), `wallet_type`, `category`, `name`, `description`, `target_amount_kobo` (`NULL` or `> 0 AND <= 922337203685477`), `currency` (`'NGN'`), `balance_kobo` (`BIGINT DEFAULT 0`), `deleted_at`, `created_at`, `updated_at`.
+   - Constraints: `UNIQUE (id, user_id)`; **`UNIQUE (id, user_id, account_scope, wallet_type)`** (enables strict `USER` + `USER_SAVINGS` FK targeting from `#14`/`#15`); Section 2 `CHECK`; `CHECK (target_amount_kobo IS NULL OR (target_amount_kobo > 0 AND target_amount_kobo <= 922337203685477))`; partial unique indexes `UNIQUE (wallet_type) WHERE account_scope = 'SYSTEM'`, `UNIQUE (user_id, wallet_type) WHERE wallet_type IN ('SALARY_CLEARING', 'PAYOUT_IN_TRANSIT', 'NON_SALARY_HOLD') AND deleted_at IS NULL`, `UNIQUE (user_id, LOWER(name)) WHERE wallet_type = 'USER_SAVINGS' AND deleted_at IS NULL`. *(Cumulative updates to `balance_kobo` check signed 64-bit `BIGINT` bounds in `NUMERIC` before assigning `balance_kobo`.)*
+10. **`beneficiaries`**: `id`, `user_id` (FK -> `users`), `name`, `category`, `bank_code`, `bank_name`, `account_number_encrypted` (AES-256-GCM), `enc_key_version`, `account_number_hash` (`BENEFICIARY_HASH_PEPPER`), `hash_key_version`, `account_number_masked`, `account_name`, `default_narration`, `provider`, `provider_recipient_code` (NULLABLE pre-KYC), `recipient_synced_at`, `is_active`, `deleted_at`, `created_at`, `updated_at`.
+    - Constraints: `UNIQUE (id, user_id)`; `UNIQUE (user_id, bank_code, account_number_hash) WHERE deleted_at IS NULL`.
+11. **`allocation_rules`**: `id`, `user_id` (FK -> `users`), `name`, `target_type` (`'WALLET' | 'BENEFICIARY'`), `target_wallet_id` (`UUID NULL`), `target_beneficiary_id` (`UUID NULL`), `allocation_type`, `fixed_amount_kobo` (`CHECK (fixed_amount_kobo IS NULL OR (fixed_amount_kobo > 0 AND fixed_amount_kobo <= 922337203685477))`), `percentage_bps` (`CHECK (percentage_bps IS NULL OR (percentage_bps >= 1 AND percentage_bps <= 10000))`), `priority` (`1..10`), `status` (`'DRAFT' | 'ACTIVE' | 'PAUSED' | 'ARCHIVED'`), `confirmed_at`, `deleted_at`, `created_at`, `updated_at`.
+    - Constraints: `UNIQUE (id, user_id)`; `UNIQUE (id, user_id, target_type)`; `UNIQUE (id, user_id, target_wallet_id)`; `UNIQUE (id, user_id, target_beneficiary_id)`; exclusive `CHECK ((target_type = 'WALLET' AND target_wallet_id IS NOT NULL AND target_beneficiary_id IS NULL) OR (target_type = 'BENEFICIARY' AND target_beneficiary_id IS NOT NULL AND target_wallet_id IS NULL))`; non-null composite FKs `(target_wallet_id, user_id) -> wallets(id, user_id)` and `(target_beneficiary_id, user_id) -> beneficiaries(id, user_id)`; exclusive amount `CHECK`s; 1-rule-per-destination partial unique indexes.
+
+### 5.3 Salary Payments, Chargebacks, Adjustments, Split Executions & Ledger
+12. **`salary_payments`**: `id`, `user_id` (FK -> `users`), `virtual_account_id`, `provider`, `provider_reference`, `gross_amount_kobo` (`> 0 AND <= 922337203685477`), `provider_fee_kobo` (`>= 0 AND <= 922337203685477`), `net_amount_kobo` (`> 0 AND <= 922337203685477`), `unallocated_available_kobo` (`>= 0`), `classification`, `status`, `inflow_journal_id` (UNIQUE NULL FK -> `ledger_journals`), `classification_journal_id` (UNIQUE NULL FK -> `ledger_journals`), `is_admin_test_payin`, `initiated_by_admin_id` (NULL FK -> `users`), `confirmed_at`, `created_at`.
+    - Constraints: `UNIQUE (id, user_id)`; Composite FK `(virtual_account_id, user_id) -> virtual_accounts(id, user_id)`; `UNIQUE (provider, provider_reference)`; `CHECK (gross_amount_kobo > 0 AND gross_amount_kobo <= 922337203685477 AND provider_fee_kobo >= 0 AND provider_fee_kobo <= 922337203685477 AND net_amount_kobo > 0 AND net_amount_kobo <= 922337203685477 AND gross_amount_kobo = provider_fee_kobo + net_amount_kobo AND unallocated_available_kobo >= 0)` *(Policy A `WALLET_TO_SALARY_RETURN` additions verify `BIGINT` bounds in `NUMERIC` before incrementing `unallocated_available_kobo`)*; valid `(classification, status)` `CHECK`.
+13. **`collection_refund_events`** *(Immutable Chargeback / Collection Refund Event Log — independent of payouts/executions)*:
+    - Columns: `id` (UUID PK), `user_id` (FK -> `users`), `salary_payment_id`, `provider`, `provider_dispute_reference` (`VARCHAR NULL`), **`provider_refund_reference` (`VARCHAR NULL`)**, `gross_refund_kobo` (`> 0 AND <= 922337203685477`), `recovered_from_user_kobo` (`>= 0 AND <= 922337203685477`), `shortfall_suspense_kobo` (`>= 0 AND <= 922337203685477`), `source_account_type` (`'NON_SALARY_HOLD' | 'SALARY_CLEARING'`), `journal_id` (UNIQUE FK -> `ledger_journals`), `webhook_event_id` (NULL FK -> `webhook_events`), `reason`, `created_at`.
+    - **Reference Semantics & Uniqueness *(Resolved Ambiguity)*:**
+      - `provider_dispute_reference` identifies the upstream **dispute / case** at the provider and is **NOT unique** on `collection_refund_events`, permitting legitimate multiple partial refund tranches under the same dispute.
+      - `provider_refund_reference` identifies an **individual provider refund / settlement-adjustment transaction** when supplied by the provider and is enforced unique via **`UNIQUE (provider, provider_refund_reference) WHERE provider_refund_reference IS NOT NULL`**.
+      - **Duplicate Webhook Prevention:** Identical replayed webhook deliveries hit `webhook_events` `UNIQUE (provider, provider_event_key)` (`#24` -> `IGNORED_DUPLICATE`) before entering refund processing, and **`UNIQUE (webhook_event_id) WHERE webhook_event_id IS NOT NULL`** guarantees one recorded webhook event can never create duplicate refund postings. *(Exact Paystack dispute vs. partial-refund payload fields remain unverified until `OD-01` webhook inspection.)*
+    - Constraints & Concurrency Controls *(Proposed — Untested)*:
+      - Immutable (`BEFORE UPDATE OR DELETE`); `UNIQUE (id, user_id, salary_payment_id)`; Composite FK `(salary_payment_id, user_id) -> salary_payments(id, user_id)`; `CHECK (gross_refund_kobo > 0 AND gross_refund_kobo <= 922337203685477 AND recovered_from_user_kobo >= 0 AND shortfall_suspense_kobo >= 0 AND gross_refund_kobo = recovered_from_user_kobo + shortfall_suspense_kobo)`.
+      - Concurrent chargeback webhooks serialize by locking `2. virtual_accounts -> 3. salary_payments -> 12. wallets (id ASC)` `FOR UPDATE` before evaluating prior refunds or wallet balances.
+      - Cumulative Refund Cap: A `DEFERRABLE INITIALLY DEFERRED` constraint trigger on `collection_refund_events` enforces at `COMMIT` in `NUMERIC` arithmetic that `COALESCE(SUM(gross_refund_kobo), 0) <= salary_payments.net_amount_kobo` per `salary_payment_id`, preventing repeated or partial chargebacks from over-recovering user funds (`SUM(recovered_from_user_kobo) <= net_amount_kobo`) or double-counting shortfalls.
+14. **`salary_funding_adjustments`** *(Immutable Funding-Source Adjustment Log for both `SALARY_PAYMENT` & `WALLET_SALARY_RETURN`)*:
+    - Columns: `id` (UUID PK), `user_id` (FK -> `users`), `funding_source_type` (`'SALARY_PAYMENT' | 'WALLET_SALARY_RETURN'`), `salary_payment_id` (`UUID NULL`), `wallet_salary_return_id` (`UUID NULL`), `adjustment_type` (`'CHARGEBACK_OR_REFUND' | 'WALLET_TO_SALARY_RETURN' | 'CONFLICT_USER_RECOVERY'`), `amount_kobo` (`> 0 AND <= 922337203685477`), `journal_id` (UNIQUE FK -> `ledger_journals`), `source_wallet_id` (`UUID NULL`), **`source_account_scope` (`VARCHAR NULL`)**, **`source_wallet_type` (`VARCHAR NULL`)**, `reconciliation_conflict_id` (`UUID NULL`), `reason`, `created_at`.
+    - Constraints:
+      - Immutable (`BEFORE UPDATE OR DELETE`).
+      - `CHECK (amount_kobo > 0 AND amount_kobo <= 922337203685477)`.
+      - Exclusive Source, Wallet Scope/Type & Adjustment `CHECK` constraints:
+        ```sql
+        CHECK (
+          (funding_source_type = 'SALARY_PAYMENT' AND salary_payment_id IS NOT NULL AND wallet_salary_return_id IS NULL)
+          OR
+          (funding_source_type = 'WALLET_SALARY_RETURN' AND wallet_salary_return_id IS NOT NULL AND salary_payment_id IS NULL
+           AND adjustment_type = 'CONFLICT_USER_RECOVERY')
+        )
+        CHECK (
+          (adjustment_type = 'WALLET_TO_SALARY_RETURN' AND source_wallet_id IS NOT NULL
+           AND source_account_scope = 'USER' AND source_wallet_type = 'USER_SAVINGS'
+           AND funding_source_type = 'SALARY_PAYMENT' AND reconciliation_conflict_id IS NULL)
+          OR
+          (adjustment_type = 'CHARGEBACK_OR_REFUND' AND source_wallet_id IS NULL
+           AND source_account_scope IS NULL AND source_wallet_type IS NULL
+           AND funding_source_type = 'SALARY_PAYMENT' AND reconciliation_conflict_id IS NULL)
+          OR
+          (adjustment_type = 'CONFLICT_USER_RECOVERY' AND source_wallet_id IS NULL
+           AND source_account_scope IS NULL AND source_wallet_type IS NULL
+           AND reconciliation_conflict_id IS NOT NULL)
+        )
+        ```
+      - Non-Null-Bypass Composite FKs: `(salary_payment_id, user_id) -> salary_payments(id, user_id)`, `(wallet_salary_return_id, user_id) -> wallet_salary_returns(id, user_id)`, **`(source_wallet_id, user_id, source_account_scope, source_wallet_type) -> wallets(id, user_id, account_scope, wallet_type)`** (all 4 columns non-null together whenever `source_wallet_id IS NOT NULL`, enforcing same-user `USER` + `USER_SAVINGS`), and `(reconciliation_conflict_id, user_id) -> reconciliation_conflicts(id, user_id)`.
+      - **Conflict Recovery Integrity Guarantees (`CONFLICT_USER_RECOVERY`, `FINANCE_ADMIN` + Step-Up):**
+        1. *Source Type & ID Match:* For `PAYOUT_CONTRADICTION`, trigger/service verification confirms `(funding_source_type, salary_payment_id / wallet_salary_return_id)` traces to `payout_reversal_funding_restorations` (and `split_execution_funding_sources`) for `conflict.restoration_event_id` / `conflict.split_execution_id` with cumulative conflict recovery `<= restored_amount_kobo` and `<= conflict.discrepancy_amount_kobo`; for `SALARY_CHARGEBACK_SHORTFALL`, `funding_source_type = 'SALARY_PAYMENT'` must match `conflict.salary_payment_id`.
+        2. *Same-User Ownership:* Composite FKs enforce identical `user_id` across conflict (`#25`), adjustment (`#14`), and source (`#12` / `#15`).
+        3. *Bounded by Unallocated Balance (`<= unallocated_available_kobo`):* Under canonical locks (`1 -> 3 -> 4 -> 10 -> 11 -> 12`), `source.unallocated_available_kobo >= amount_kobo` and `USER:SALARY_CLEARING.balance_kobo >= amount_kobo` are verified before decrementing; `CHECK (unallocated_available_kobo >= 0)` on `#12`/`#15`, `CHECK (balance_kobo >= 0)` on `#9`, and a proposed `BEFORE INSERT` / deferred parity trigger prevent recovering beyond unallocated source funds.
+        4. *Single ACID Transaction:* Source balance decrement, `RECONCILIATION_RESOLVED` ledger posting (`DEBIT USER:SALARY_CLEARING -> CREDIT SYSTEM:RECONCILIATION_SUSPENSE`) + `wallets.balance_kobo` update, `reconciliation_conflicts` transition to `'RESOLVED_USER_RECOVERY'`, and `#14` insert execute atomically in one ACID transaction. (`OD-05` Policy B **`ACCEPTED`** under `ADR-004`.)
+15. **`wallet_salary_returns`** *(Enabled `FR-11` Wallet-to-Salary unlinked return pool under approved `OD-05` Policy B; `WALLET_TO_SALARY_MOVEMENT_ENABLED=true`)*:
+    - Columns: `id` (UUID PK), `user_id` (FK -> `users`), `source_wallet_id`, **`source_account_scope` (`VARCHAR NOT NULL DEFAULT 'USER' CHECK (source_account_scope = 'USER')`)**, **`source_wallet_type` (`VARCHAR NOT NULL DEFAULT 'USER_SAVINGS' CHECK (source_wallet_type = 'USER_SAVINGS')`)**, `amount_kobo` (`BIGINT NOT NULL CHECK (amount_kobo > 0 AND amount_kobo <= 922337203685477)`), `unallocated_available_kobo` (`BIGINT NOT NULL CHECK (unallocated_available_kobo >= 0 AND unallocated_available_kobo <= amount_kobo)`), `journal_id` (UNIQUE FK -> `ledger_journals`), `created_at`.
+    - Constraints: `UNIQUE (id, user_id)`; **Strict Same-User `USER_SAVINGS` Composite FK:** `(source_wallet_id, user_id, source_account_scope, source_wallet_type) -> wallets(id, user_id, account_scope, wallet_type)` (all 4 columns `NOT NULL`).
+16. **`split_executions`**: `id`, `user_id` (FK -> `users`), `salary_payment_id` (`UUID NULL` — populated for `AUTOMATIC` & salary-targeted `Run Now`; `NULL` when Manual `Run Now` targets `wallet_salary_returns` under approved `OD-03` Option A), `execution_mode`, `idempotency_key` (UNIQUE), `total_available_before_kobo` (`>= 0`), `total_allocated_kobo` (`>= 0`), `unallocated_remainder_kobo` (`>= 0`), `applied_count`, `skipped_count`, `failed_count`, `reversed_count`, `status` (`'PENDING' | 'SUCCESSFUL' | 'PARTIALLY_COMPLETED' | 'FAILED'`), `executed_at`, `updated_at`.
+    - Constraints: `UNIQUE (id, user_id)`; Composite FK `(salary_payment_id, user_id) -> salary_payments(id, user_id)` (when non-null); Partial Unique Index `UNIQUE (salary_payment_id) WHERE execution_mode = 'AUTOMATIC'`; `CHECK (total_available_before_kobo >= 0 AND total_allocated_kobo >= 0 AND unallocated_remainder_kobo >= 0 AND total_allocated_kobo <= total_available_before_kobo AND total_available_before_kobo = total_allocated_kobo + unallocated_remainder_kobo)` *(summed in `NUMERIC` first with `BIGINT` bounds checked before insert)*.
+17. **`split_execution_funding_sources`**: `id`, `user_id` (FK -> `users`), `split_execution_id`, `funding_source_type` (`'SALARY_PAYMENT' | 'WALLET_SALARY_RETURN'`), `salary_payment_id` (`UUID NULL`), `wallet_salary_return_id` (`UUID NULL`), `amount_drawn_kobo` (`> 0 AND <= 922337203685477`), `restored_kobo` (`>= 0 AND <= amount_drawn_kobo`), `source_principal_kobo_snapshot` (`> 0 AND <= 922337203685477`), `created_at`.
+    - Constraints:
+      - `CHECK (amount_drawn_kobo > 0 AND amount_drawn_kobo <= 922337203685477 AND restored_kobo >= 0 AND restored_kobo <= amount_drawn_kobo AND source_principal_kobo_snapshot > 0 AND source_principal_kobo_snapshot <= 922337203685477)`.
+      - Exclusive typed `CHECK ((funding_source_type = 'SALARY_PAYMENT' AND salary_payment_id IS NOT NULL AND wallet_salary_return_id IS NULL) OR (funding_source_type = 'WALLET_SALARY_RETURN' AND wallet_salary_return_id IS NOT NULL AND salary_payment_id IS NULL))` — guarantees unlinked returns are never falsely attributed to an earlier salary payment while remaining directly traceable.
+      - `UNIQUE (id, user_id, split_execution_id, funding_source_type)`; Composite FKs `(split_execution_id, user_id) -> split_executions(id, user_id)`, `(salary_payment_id, user_id) -> salary_payments(id, user_id)`, and `(wallet_salary_return_id, user_id) -> wallet_salary_returns(id, user_id)`.
+    - **Projection Trigger, Neon/CI Idempotent Role Bootstrap & `SECURITY DEFINER` Privilege Model for `restored_kobo`:**
+      - *Ownership, Roles & Idempotent Neon/CI Bootstrap DDL:* All tables, sequences, and trigger functions are owned by DDL role **`paysplit_owner`** (migration role). Application connections run exclusively under non-superuser, non-owner runtime role **`paysplit_app`** (never a member of `paysplit_owner`; `ALL` privileges revoked from `PUBLIC`). Initial Alembic migration creates `paysplit_app` idempotently (`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'paysplit_app') THEN CREATE ROLE paysplit_app NOLOGIN; END IF; END $$;` or `LOGIN` with password from env in Neon/CI). **No caller-settable custom PostgreSQL configuration variable (`set_config` / `current_setting`) is used as an authorization boundary.**
+      - *Column-Level & Table-Level Privileges:* `GRANT SELECT, INSERT ON public.split_execution_funding_sources TO paysplit_app;` with **`REVOKE UPDATE, DELETE, TRUNCATE ON public.split_execution_funding_sources FROM paysplit_app, PUBLIC;`**. PostgreSQL directly rejects any `UPDATE` (including on `restored_kobo`) attempted by `paysplit_app`.
+      - *Trigger Function Ownership, Fixed `search_path` & Valid PostgreSQL SQL:* The `AFTER INSERT` trigger function on `public.payout_reversal_funding_restorations` is owned by `paysplit_owner`, declared **`SECURITY DEFINER`** with **`SET search_path = pg_catalog`**, uses strictly schema-qualified relation/function names (`public.split_execution_funding_sources`, `public.payout_reversal_funding_restorations`, `pg_catalog.sum`) alongside standard SQL keywords (`COALESCE(...)`, since `COALESCE` is a SQL conditional expression keyword rather than a `pg_catalog` function), and has **`REVOKE ALL ON FUNCTION ... FROM PUBLIC`**. Inside the trigger, it executes `SELECT id, amount_drawn_kobo, restored_kobo FROM public.split_execution_funding_sources WHERE id = NEW.split_execution_funding_source_id FOR UPDATE`, asserts `(restored_kobo::NUMERIC + NEW.restored_amount_kobo::NUMERIC) <= amount_drawn_kobo::NUMERIC`, and increments `restored_kobo`.
+      - *Deferred Aggregate Validation & Atomic Rollback:* `DEFERRABLE INITIALLY DEFERRED` constraint triggers on both `public.split_execution_funding_sources` and `public.payout_reversal_funding_restorations` assert at `COMMIT` (using valid `COALESCE(SUM(restored_amount_kobo), 0)` in `NUMERIC`) that `restored_kobo::NUMERIC = COALESCE(SUM(restored_amount_kobo), 0)` and `<= amount_drawn_kobo::NUMERIC`. *(Not yet implemented or tested in PostgreSQL.)*
+18. **`split_execution_items`**: `id`, `user_id` (FK -> `users`), `split_execution_id`, `allocation_rule_id`, `rule_name_snapshot`, `target_type_snapshot` (`'WALLET' | 'BENEFICIARY'`), `target_wallet_id_snapshot` (`UUID NULL`), `target_beneficiary_id_snapshot` (`UUID NULL`), `destination_name_snapshot`, `destination_category_snapshot`, `destination_bank_name_snapshot`, `destination_account_masked_snapshot`, `rule_priority_snapshot`, `allocation_type_snapshot`, `fixed_amount_kobo_snapshot` (`NULL` or `> 0 AND <= 922337203685477`), `percentage_bps_snapshot` (`NULL` or `1..10000`), `computed_amount_kobo` (`>= 0 AND <= 922337203685477`), `status` (`'APPLIED' | 'SKIPPED_INSUFFICIENT_FUNDS' | 'PENDING' | 'FAILED' | 'PARTIALLY_REVERSED' | 'REVERSED'`), `skip_reason`, `failure_reason`, `created_at`, `updated_at`.
+    - Constraints (Zero `MATCH SIMPLE` NULL-Bypass):
+      - `CHECK ((fixed_amount_kobo_snapshot IS NULL OR (fixed_amount_kobo_snapshot > 0 AND fixed_amount_kobo_snapshot <= 922337203685477)) AND (percentage_bps_snapshot IS NULL OR (percentage_bps_snapshot >= 1 AND percentage_bps_snapshot <= 10000)) AND computed_amount_kobo >= 0 AND computed_amount_kobo <= 922337203685477)`.
+      - Exclusive Target `CHECK`: `CHECK ((target_type_snapshot = 'WALLET' AND target_wallet_id_snapshot IS NOT NULL AND target_beneficiary_id_snapshot IS NULL) OR (target_type_snapshot = 'BENEFICIARY' AND target_beneficiary_id_snapshot IS NOT NULL AND target_wallet_id_snapshot IS NULL))`.
+      - Unique Keys: `UNIQUE (id, user_id, split_execution_id)` and `UNIQUE (id, user_id, split_execution_id, target_beneficiary_id_snapshot)`.
+      - **Non-Nullable Base Composite FKs (Always Enforced):** `(split_execution_id, user_id) -> split_executions(id, user_id)` and `(allocation_rule_id, user_id, target_type_snapshot) -> allocation_rules(id, user_id, target_type)`.
+      - **Typed Wallet-Target Composite FKs (Always Enforced when `target_type_snapshot = 'WALLET'` because `target_wallet_id_snapshot` is `NOT NULL`):** `(allocation_rule_id, user_id, target_wallet_id_snapshot) -> allocation_rules(id, user_id, target_wallet_id)` and `(target_wallet_id_snapshot, user_id) -> wallets(id, user_id)`.
+      - **Typed Beneficiary-Target Composite FKs (Always Enforced when `target_type_snapshot = 'BENEFICIARY'` because `target_beneficiary_id_snapshot` is `NOT NULL`):** `(allocation_rule_id, user_id, target_beneficiary_id_snapshot) -> allocation_rules(id, user_id, target_beneficiary_id)` and `(target_beneficiary_id_snapshot, user_id) -> beneficiaries(id, user_id)`. *(PostgreSQL's default `MATCH SIMPLE` skips composite FKs if any column is `NULL`; separating wallet and beneficiary FKs prevents any NULL column from disabling rule-destination parity.)*
+19. **`ledger_journals`**: `id`, `idempotency_key` (UNIQUE), `event_type`, `reference_type`, `reference_id`, `description`, `created_at`.
+20. **`ledger_entries`**: `id`, `journal_id` (FK -> `ledger_journals`), `wallet_id` (FK -> `wallets`), **`user_id` (`UUID NULL`, FK -> `users`)**, `direction`, `amount_kobo` (`> 0 AND <= 922337203685477`), `balance_after_kobo`, `created_at`.
+    - Constraints & Tenant Isolation Triggers: `CHECK (amount_kobo > 0 AND amount_kobo <= 922337203685477)`; a **`BEFORE INSERT` trigger** automatically populates `NEW.user_id` from `wallets.user_id` (`NULL` for `SYSTEM` control accounts, `wallets.user_id` for `USER` accounts, rejecting mismatched caller-supplied values); and the `DEFERRABLE INITIALLY DEFERRED` commit trigger asserts **`COUNT(DISTINCT user_id) <= 1` per `journal_id`**, guaranteeing at database level that no journal can mix two customers' accounts.
+
+### 5.4 Payouts, Trigger-Maintained Reversals, Typed Conflicts, Notifications & Audit
+21. **`payout_transfers`**: `id`, `user_id` (FK -> `users`), `split_execution_id`, `split_execution_item_id` (UNIQUE), `beneficiary_id`, `amount_kobo` (`> 0 AND <= 922337203685477`), `total_reversed_kobo` (`BIGINT NOT NULL DEFAULT 0`, **`CHECK (total_reversed_kobo >= 0 AND total_reversed_kobo <= amount_kobo)`**), `fee_kobo` (`>= 0 AND <= 922337203685477`), `idempotency_reference` (UNIQUE), `provider`, `provider_transfer_code`, `status` (`'INITIATED' | 'OTP_REQUIRED' | 'PENDING' | 'UNCERTAIN' | 'SUCCESS' | 'PARTIALLY_REVERSED' | 'REVERSED' | 'FAILED' | 'RECONCILIATION_CONFLICT'`), `failure_reason`, `last_reconciled_at`, `created_at`, `updated_at`.
+    - Constraints: `CHECK (amount_kobo > 0 AND amount_kobo <= 922337203685477 AND fee_kobo >= 0 AND fee_kobo <= 922337203685477)`; `UNIQUE (id, user_id, split_execution_item_id, split_execution_id)`; Same-Workflow Composite FK `(split_execution_item_id, user_id, split_execution_id, beneficiary_id) -> split_execution_items(id, user_id, split_execution_id, target_beneficiary_id_snapshot)`.
+    - **Projection Trigger & `SECURITY DEFINER` Privilege Model for `total_reversed_kobo` *(Requires SQL Implementation & PostgreSQL Privilege Testing)*:**
+      - *Ownership & Roles:* Tables, sequences, and trigger functions are owned by **`paysplit_owner`** (non-superuser DDL role). Application connections run exclusively as **`paysplit_app`** (non-superuser, non-owner, non-member of `paysplit_owner`; `PUBLIC` privileges revoked). **No caller-settable PostgreSQL GUC is used as an authorization boundary.**
+      - *Column-Level Privileges:* `REVOKE ALL ON public.payout_transfers FROM paysplit_app, PUBLIC;`, `GRANT SELECT, INSERT ON public.payout_transfers TO paysplit_app;`, and column-scoped **`GRANT UPDATE (status, failure_reason, last_reconciled_at, provider_transfer_code, updated_at) ON public.payout_transfers TO paysplit_app;`**. Direct updates to `total_reversed_kobo` (or `amount_kobo`, `user_id`, `beneficiary_id`, `idempotency_reference`) by `paysplit_app` fail at PostgreSQL privilege check before statement execution.
+      - *Trigger Function Ownership, Fixed `search_path` & Valid PostgreSQL SQL:* The `AFTER INSERT` trigger function on `public.payout_reversal_events` is owned by `paysplit_owner`, defined as **`SECURITY DEFINER`** with **`SET search_path = pg_catalog`**, uses schema-qualified relation/function names (`public.payout_transfers`, `public.payout_reversal_events`, `pg_catalog.sum`) alongside standard SQL keywords (`COALESCE(...)`, since `COALESCE` is a SQL keyword expression, never `pg_catalog.coalesce`), and has **`REVOKE ALL ON FUNCTION ... FROM PUBLIC`**. Inside the trigger, it executes `SELECT id, amount_kobo, total_reversed_kobo, status FROM public.payout_transfers WHERE id = NEW.payout_transfer_id FOR UPDATE`, asserts `(total_reversed_kobo::NUMERIC + NEW.amount_kobo::NUMERIC) <= amount_kobo::NUMERIC`, and increments `total_reversed_kobo`.
+      - *Deferred Aggregate Validation & Atomic Rollback:* `DEFERRABLE INITIALLY DEFERRED` constraint triggers on both `public.payout_transfers` and `public.payout_reversal_events` assert at `COMMIT` (using valid `COALESCE(SUM(amount_kobo), 0)` in `NUMERIC`) that `total_reversed_kobo::NUMERIC = COALESCE(SUM(amount_kobo), 0)` and `<= amount_kobo::NUMERIC`. *(Proposed — requires SQL DDL implementation & PostgreSQL privilege testing.)*
+22. **`payout_reversal_events`**: `id`, `user_id` (FK -> `users`), `payout_transfer_id`, `split_execution_item_id`, `split_execution_id`, `reversal_type` (`'PRE_SETTLEMENT_FAILURE' | 'POST_SETTLEMENT_REVERSAL' | 'PARTIAL_REVERSAL'`), `journal_id` (UNIQUE FK -> `ledger_journals`), `webhook_event_id` (NULL FK -> `webhook_events`), `provider_reversal_reference` (VARCHAR NULL), `amount_kobo` (`> 0 AND <= 922337203685477`), `is_full_reversal` (`BOOL`), `reason`, `created_at`.
+    - Constraints & Reversal Validation *(Proposed — Untested)*:
+      - Immutable (`BEFORE UPDATE OR DELETE`); `CHECK (amount_kobo > 0 AND amount_kobo <= 922337203685477)`.
+      - **`is_full_reversal` Consistency `CHECK`:** `CHECK (((reversal_type IN ('PRE_SETTLEMENT_FAILURE', 'POST_SETTLEMENT_REVERSAL') AND is_full_reversal = TRUE) OR (reversal_type = 'PARTIAL_REVERSAL' AND is_full_reversal = FALSE)))`.
+      - Same-Workflow Composite FK: `(payout_transfer_id, user_id, split_execution_item_id, split_execution_id) -> payout_transfers(id, user_id, split_execution_item_id, split_execution_id)` plus `UNIQUE (id, user_id, payout_transfer_id, split_execution_id)`.
+      - Duplicate & Single-Full-Reversal Protection: `UNIQUE (payout_transfer_id) WHERE is_full_reversal = TRUE` and `UNIQUE (provider_reversal_reference) WHERE provider_reversal_reference IS NOT NULL`.
+      - **Deferred Reversal Bounds & Parity Triggers (`COMMIT`, evaluated in `NUMERIC`):** Verify (a) whenever `is_full_reversal = TRUE`, `NEW.amount_kobo == payout_transfers.amount_kobo` AND cumulative `SUM(amount_kobo) == payout_transfers.amount_kobo`; (b) whenever `reversal_type = 'PARTIAL_REVERSAL'`, `0 < NEW.amount_kobo < payout_transfers.amount_kobo` AND cumulative `SUM(amount_kobo) <= payout_transfers.amount_kobo`; (c) multiple partial reversals are allowed while `total_reversed_kobo <= amount_kobo`; and (d) duplicate/out-of-order/concurrent reversals serialize on `0..12` `FOR UPDATE` locks and unique constraints.
+23. **`payout_reversal_funding_restorations`**: `id`, `user_id` (FK -> `users`), `payout_reversal_event_id`, `split_execution_id`, `split_execution_funding_source_id`, `funding_source_type` (`'SALARY_PAYMENT' | 'WALLET_SALARY_RETURN'`), `salary_payment_id` (`UUID NULL`), `wallet_salary_return_id` (`UUID NULL`), `restored_amount_kobo` (`> 0 AND <= 922337203685477`), `created_at`.
+    - Constraints *(Proposed — Untested)*: Immutable (`BEFORE UPDATE OR DELETE`); `CHECK (restored_amount_kobo > 0 AND restored_amount_kobo <= 922337203685477)`; Exclusive typed `CHECK ((funding_source_type = 'SALARY_PAYMENT' AND salary_payment_id IS NOT NULL AND wallet_salary_return_id IS NULL) OR (funding_source_type = 'WALLET_SALARY_RETURN' AND wallet_salary_return_id IS NOT NULL AND salary_payment_id IS NULL))`; `UNIQUE (payout_reversal_event_id, split_execution_funding_source_id)`; Same-Workflow Composite FKs on non-null columns `(payout_reversal_event_id, user_id, split_execution_id) -> payout_reversal_events(id, user_id, split_execution_id)` and `(split_execution_funding_source_id, user_id, split_execution_id, funding_source_type) -> split_execution_funding_sources(id, user_id, split_execution_id, funding_source_type)`, plus non-null composite FKs `(salary_payment_id, user_id) -> salary_payments(id, user_id)` and `(wallet_salary_return_id, user_id) -> wallet_salary_returns(id, user_id)`.
+    - Trigger-verified source-ID parity (`restoration.salary_payment_id IS NOT DISTINCT FROM funding_source.salary_payment_id`, likewise `wallet_salary_return_id`) and deferred `NUMERIC` triggers verifying `SUM(restored_amount_kobo)` per `payout_reversal_event_id == payout_reversal_events.amount_kobo` and per `split_execution_funding_source_id == split_execution_funding_sources.restored_kobo <= amount_drawn_kobo`. *(Proposed — untested.)*
+24. **`webhook_events`**: `id`, `provider`, `provider_event_key`, `event_type`, `signature_valid`, `processing_status`, `payload_redacted_json` (JSONB), `error_message`, `received_at`, `processed_at`. Constraint: `UNIQUE (provider, provider_event_key)`.
+25. **`reconciliation_conflicts`** *(Typed Conflict Model supporting Payout Contradictions & Salary/Non-Salary Chargeback Shortfalls)*:
+    - Columns: `id`, `user_id` (FK -> `users`), `conflict_type` (`'PAYOUT_CONTRADICTION' | 'SALARY_CHARGEBACK_SHORTFALL' | 'NON_SALARY_CHARGEBACK_SHORTFALL'`), `payout_transfer_id` (`UUID NULL UNIQUE`), `split_execution_id` (`UUID NULL`), `restoration_event_id` (`UUID NULL`), `salary_payment_id` (`UUID NULL`), `collection_refund_event_id` (`UUID NULL UNIQUE`), `provider_dispute_reference` (`VARCHAR NULL`), `suspense_journal_id` (`UNIQUE FK -> ledger_journals`), `resolution_journal_id` (`NULL UNIQUE FK -> ledger_journals`), `contradictory_webhook_event_id` (`NULL FK -> webhook_events`), `provider_evidence_json` (JSONB), `discrepancy_amount_kobo` (`> 0 AND <= 922337203685477`), `status` (`'OPEN' | 'UNDER_INVESTIGATION' | 'RESOLVED_PROVIDER_REFUND' | 'RESOLVED_USER_RECOVERY' | 'RESOLVED_PLATFORM_WRITEOFF'`), `resolution_notes`, `resolved_by_admin_id` (`NULL FK -> users`), `detected_at`, `resolved_at`.
+    - Constraints:
+      - `UNIQUE (id, user_id)`; `CHECK (discrepancy_amount_kobo > 0 AND discrepancy_amount_kobo <= 922337203685477)`.
+      - Typed requirement `CHECK`: `PAYOUT_CONTRADICTION` requires `(payout_transfer_id, split_execution_id, restoration_event_id)` non-null & `(salary_payment_id, collection_refund_event_id)` `NULL`; `*_CHARGEBACK_SHORTFALL` requires `(salary_payment_id, collection_refund_event_id)` non-null & `(payout_transfer_id, split_execution_id, restoration_event_id)` `NULL`.
+      - Same-Workflow Composite FKs: `(payout_transfer_id, user_id, split_execution_id)`, `(restoration_event_id, user_id, payout_transfer_id, split_execution_id)`, `(salary_payment_id, user_id)`, and `(collection_refund_event_id, user_id, salary_payment_id)`.
+      - **Uniqueness & Partial-Dispute Compatibility:** `collection_refund_event_id` (`UNIQUE`) binds 1:1 to each shortfall refund event; `(salary_payment_id, provider_dispute_reference)` carries a **non-unique** lookup index (`WHERE salary_payment_id IS NOT NULL`) so multiple partial refunds under one dispute incurring shortfalls are not falsely rejected.
+26. **`notification_preferences`**: `id`, `user_id` (UNIQUE FK -> `users`), `email_salary_received`, `email_disbursement_receipt`, `email_failed_transfer_alert`, `email_monthly_split_summary`, `in_app_enabled`, `updated_at`.
+27. **`notifications`**: `id`, `user_id` (FK -> `users`), `channel`, `event_type`, `idempotency_key` (UNIQUE), `is_mandatory`, `title`, `body` (masked PII), `delivery_status`, `attempt_count`, `next_retry_at`, `last_error`, `read_at`, `created_at`.
+28. **`audit_logs`**: `id`, `actor_user_id` (NULL FK -> `users`), `actor_type`, `action`, `resource_type`, `resource_id`, `ip_address`, `request_id`, `details_json` (redacted metadata), `created_at`.
+
+---
+
+## 6. Payout State Machine, Status Separation & Enforcement Classification
+
+- **Committed Payout Reservation vs. Settled External Transfer (Critical Distinction):**
+  - **Committed Payout Reservation (`Tx 1` commit):** `ledger` posts `PAYOUT_RESERVED` (`DEBIT USER:SALARY_CLEARING -> CREDIT USER:PAYOUT_IN_TRANSIT`) and decrements `unallocated_available_kobo` on the drawn funding source; funds are locked in escrow against reuse, **not** settled externally. `split_execution_items.status` is **`'PENDING'`**, `payout_transfers.status` starts **`'INITIATED'`** (advancing pre-settlement to `'OTP_REQUIRED'`, `'PENDING'`, or `'UNCERTAIN'`), and aggregate `split_executions.status` is **`'PENDING'`** whenever any item is `'PENDING'` (even while synchronous `USER_SAVINGS` wallet items in the same split execution have already settled in `USER:USER_SAVINGS` as **`'APPLIED'`**).
+  - **Settled External Transfer (`transfer.success` webhook or `GET /transfer/verify/{reference}` reconciliation):** `ledger` posts `PAYOUT_SETTLED` (`DEBIT USER:PAYOUT_IN_TRANSIT -> CREDIT SYSTEM:EXTERNAL_SETTLEMENT_CONTROL`) (+ separate `OUTBOUND_PROVIDER_FEE` if `fee_kobo > 0`). `payout_transfers.status` transitions to **`'SUCCESS'`**, `split_execution_items.status` transitions from `'PENDING'` to **`'APPLIED'`**, and `split_executions.status` recalculates across all items (`'SUCCESSFUL'` / `'PARTIALLY_COMPLETED'` / `'PENDING'`).
+  - **Pre-Settlement Failure vs. Post-Settlement Reversal:** Failing a committed reservation before settlement (`FAILED` / `PRE_SETTLEMENT_FAILURE`) unwinds `USER:PAYOUT_IN_TRANSIT -> USER:SALARY_CLEARING` (`payout_transfers.status = 'FAILED'`, `split_execution_items.status = 'FAILED'`). Reversing a settled external transfer (`PARTIAL_REVERSAL` / `POST_SETTLEMENT_REVERSAL`) unwinds `SYSTEM:EXTERNAL_SETTLEMENT_CONTROL -> USER:SALARY_CLEARING` (`payout_transfers.status = 'PARTIALLY_REVERSED' | 'REVERSED'`, `split_execution_items.status = 'PARTIALLY_REVERSED' | 'REVERSED'`).
+- **Status Separation & Mapping Rules:**
+  - **`payout_transfers.status`** tracks an **individual external transfer** (`INITIATED | OTP_REQUIRED | PENDING | UNCERTAIN | SUCCESS | PARTIALLY_REVERSED | REVERSED | FAILED | RECONCILIATION_CONFLICT`). **`UNCERTAIN`** is the persisted transfer status (`payout_transfers.status`); **`UNCERTAIN_PENDING_RECONCILIATION`** is the separate persisted idempotency hold status (`idempotency_records.status`); **`UNCERTAIN_REQUIRES_RECONCILIATION`** is the HTTP `409` conflict code. Neither is a sub-reason of the other.
+  - **`split_execution_items.status`** tracks each **rule item** (`APPLIED | SKIPPED_INSUFFICIENT_FUNDS | PENDING | FAILED | PARTIALLY_REVERSED | REVERSED`) without renaming or adding extra enum values:
+    - *Wallet rules (`WALLET`):* settle synchronously in Tx 1 as `APPLIED` or `SKIPPED_INSUFFICIENT_FUNDS` (never automatically reversed by unrelated payout failures).
+    - *Beneficiary rules (`BENEFICIARY`):* record `SKIPPED_INSUFFICIENT_FUNDS` if skipped pre-reservation in Tx 1; `PENDING` when reserved while `payout_transfers.status IN ('INITIATED', 'OTP_REQUIRED', 'PENDING', 'UNCERTAIN')`; `APPLIED` when `payout_transfers.status = 'SUCCESS'`; `FAILED`, `PARTIALLY_REVERSED`, or `REVERSED` matching transfer failure/reversal (and retaining that failure/reversal state if `payout_transfers.status` moves to `'RECONCILIATION_CONFLICT'`).
+  - **`split_executions.status`** tracks the **aggregate split execution** (`PENDING | SUCCESSFUL | PARTIALLY_COMPLETED | FAILED`) deterministically across all items, **independently of individual external payout settlement** (Tx 1 commits synchronous `WALLET` allocations regardless of async payout settlement):
+    - `PENDING` when **any** item is `PENDING` (awaiting external payout confirmation, even while synchronous wallet items are already `APPLIED`);
+    - `SUCCESSFUL` when zero items are `PENDING` and **all** items are `APPLIED`;
+    - `PARTIALLY_COMPLETED` when zero items are `PENDING`, **at least one** item is `APPLIED` or `PARTIALLY_REVERSED`, and **at least one** item is `SKIPPED_INSUFFICIENT_FUNDS`, `FAILED`, `PARTIALLY_REVERSED`, or `REVERSED`;
+    - `FAILED` when zero items are `PENDING` and **zero** items remain `APPLIED` or `PARTIALLY_REVERSED` (every item is `SKIPPED_INSUFFICIENT_FUNDS`, `FAILED`, and/or `REVERSED`).
+  - Partial or full reversal on a single payout recalculates `split_executions.status` cleanly under this rule (never implying the entire split execution reversed, and never reversing `USER_SAVINGS` wallet allocations).
 
 ```text
-INITIATED ──┬──> OTP_REQUIRED ──> PENDING ──┬──> UNCERTAIN ──> (reconciles to PENDING | SUCCESS | FAILED | REVERSED)
-            │                               ├──> SUCCESS   ──> REVERSED (post-settlement reversal -> CREDIT SALARY_CLEARING)
-            │                               ├──> FAILED    ──> RECONCILIATION_CONFLICT (contradictory SUCCESS -> open suspense)
-            │                               └──> REVERSED  ──> RECONCILIATION_CONFLICT (contradictory SUCCESS -> open suspense)
+INITIATED ──┬──> OTP_REQUIRED ──> PENDING ──┬──> UNCERTAIN ──> (reconciles to PENDING | SUCCESS | FAILED | PARTIALLY_REVERSED | REVERSED)
+            │                               ├──> SUCCESS   ──┬──> PARTIALLY_REVERSED ──┬──> PARTIALLY_REVERSED
+            │                               │                │                         └──> REVERSED (total_reversed == amount)
+            │                               │                └──> REVERSED (single full reversal)
+            │                               ├──> FAILED    ──> RECONCILIATION_CONFLICT (contradictory SUCCESS)
+            │                               └──> REVERSED  ──> RECONCILIATION_CONFLICT (contradictory SUCCESS)
             ├──> PENDING ───────────────────┘
             └──> UNCERTAIN (HTTP timeout / 5xx on submission -> funds remain locked in PAYOUT_IN_TRANSIT)
 ```
 
-### Key State & Restoration Rules
-1. **No API-Submission Settlement:** HTTP `200`/`201` from `POST /transfer` transitions `INITIATED -> PENDING` (or `OTP_REQUIRED`). `SUCCESS` requires authoritative provider confirmation (`transfer.success` webhook or `GET /transfer/verify/{reference}` returning `success`).
-2. **Timeout / Uncertain Transfers (`UNCERTAIN`):** Timeouts keep funds locked in `PAYOUT_IN_TRANSIT` (`restored_kobo` unchanged); manual `Run Now` cannot reuse them until reconciliation receives an authoritative `success`, `failed`, or `reversed`.
-3. **Deterministic Funding Restoration (`restored_kobo`):** Inside one locked transaction (`SELECT ... FOR UPDATE` on `payout_transfers`, `split_execution_funding_sources`, `salary_payments`, and `wallets`), a compensating reversal requires `reversal_journal_id IS NULL`, distributes `payout_transfers.amount_kobo` across `split_execution_funding_sources` (`restored_kobo += min(rem, amount_drawn_kobo - restored_kobo)`), and restores `salary_payments.unallocated_available_kobo` (`<= net_amount_kobo`). Duplicate webhooks hit `webhook_events` dedup + `reversal_journal_id IS NOT NULL` + `ledger_journals.idempotency_key UNIQUE` and exit safely as no-ops.
-4. **Contradictory Provider Events (`RECONCILIATION_CONFLICT`):** When authoritative `SUCCESS` contradicts an already-restored `FAILED`/`REVERSED` transfer (even if the user already spent the restored funds), the system transitions `payout_transfers.status -> RECONCILIATION_CONFLICT`, posts `RECONCILIATION_DISCREPANCY` (`DEBIT SYSTEM:RECONCILIATION_SUSPENSE -> CREDIT SYSTEM:EXTERNAL_SETTLEMENT_CONTROL`), creates a `reconciliation_conflicts` record linking the payout, funding execution, restoration journal, and provider evidence, and never silently debits user balances. Admin investigates and resolves explicitly via Provider Refund, Authorized User Recovery, or Platform Write-Off.
-5. **Out-of-Order Events:** Stale backward events (e.g. delayed `pending` arriving after `SUCCESS`/`FAILED`/`REVERSED`) are ignored by the monotonic state check.
+> **Verification Honesty:** Schema/architecture design below is **`DESIGN_APPROVED` — Implementation Authorized** (`ARCHITECTURE APPROVED — IMPLEMENTATION AUTHORIZED`). No triggers, privileges, or Alembic migrations have been created or tested yet; PostgreSQL enforcement mechanisms will be verified during Day 1–4 testing.
 
----
-
-## 6. Aggregate Arithmetic Safety
-
-| Aggregate / Calculation | Storage Type | Intermediate / Query Type | Overflow & Consistency Guarantee |
-| :--- | :--- | :--- | :--- |
-| **Total salary received** (`SUM(salary_payments.net_amount_kobo)`) | `BIGINT` per row (`<= 9.22 × 10^14` kobo) | PostgreSQL `NUMERIC` (`SUM(bigint)` returns `NUMERIC` natively) / Python `int` | Multi-year or multi-user sums never cast back to `BIGINT` (`::BIGINT` forbidden on aggregates) |
-| **Wallet balances** (`wallets.balance_kobo`, `SUM(balance_kobo)`) | `BIGINT` per wallet | PostgreSQL `NUMERIC` for multi-wallet sums; Python `int` | `CHECK (user_id IS NULL OR balance_kobo >= 0)` prevents negative user balances; individual balances remain orders of magnitude below `int64` max (`9.22 × 10^18`) |
-| **Ledger debit & credit totals** (trigger & trial balance) | `BIGINT` per line | PostgreSQL `NUMERIC` (`SUM(CASE ... END)`) | Deferred balance trigger evaluates in `NUMERIC` so multi-entry journals and global trial balance checks cannot overflow |
-| **Funding-source totals** (`SUM(amount_drawn_kobo)`, `SUM(restored_kobo)`) | `BIGINT` per source | PostgreSQL `NUMERIC` / Python `int` | Per-salary invariant `SUM(amount_drawn_kobo - restored_kobo) == net_amount_kobo - unallocated_available_kobo` verified in Python `int` |
-| **Split execution totals** (`total_available_before_kobo`, `total_allocated_kobo`, `unallocated_remainder_kobo`) | `BIGINT` per execution | Python arbitrary-precision `int` | Bounded by locked user `SALARY_CLEARING` balance (`BIGINT`); identity `before == allocated + remainder` checked before commit |
-| **Platform-wide administrative totals** (all-time volume, payouts, fees, suspense) | Computed aggregate | PostgreSQL `NUMERIC` -> Python `int` | Native `SUM(bigint)` -> `NUMERIC(30, 0)` avoids 64-bit wraparound across unlimited historical records |
+| Invariant / Guarantee | Enforcement Classification | Exact Mechanism (Constraint, Trigger, Procedure, or Check) |
+| :--- | :--- | :--- |
+| Balanced, non-empty & single-user journals (`SUM(CR) = SUM(DR)`, `COUNT >= 2`, `COUNT(DISTINCT user_id) <= 1`) | **Database-Enforced (`DESIGN_APPROVED` — Untested; Day 1 PG Suite)** | `ledger_entries.user_id` `BEFORE INSERT` trigger (from `wallets.user_id`) + `DEFERRABLE INITIALLY DEFERRED` constraint triggers on `ledger_journals` & `ledger_entries` |
+| Ledger, chargeback, reversal, adjustment & audit immutability | **Database-Enforced (`DESIGN_APPROVED` — Untested; Day 1 PG Suite)** | `BEFORE UPDATE OR DELETE` triggers on `ledger_*`, `collection_refund_events`, `payout_reversal_*`, `salary_funding_adjustments`, `audit_logs` |
+| User wallet non-negativity, `USER`/`SYSTEM` separation, `portal_scope` & `users` role/`admin_tier` parity | **Database-Enforced (`DESIGN_APPROVED` — Untested; Day 1 PG Suite)** | `account_scope` + `CHECK` on `wallets`; `(role, admin_tier)` `CHECK` on `users`; `portal_scope` `CHECK` on `password_reset_tokens` |
+| Single-item monetary cap (`<= 922337203685477` kobo), `BIGINT` bounds & `NUMERIC` arithmetic | **Database-Enforced (`DESIGN_APPROVED` — Untested; Day 1 PG Suite)** | DDL `CHECK` caps on `#9`, `#11`, `#12`, `#13`, `#14`, `#15`, `#16`, `#17`, `#18`, `#20`, `#21`, `#22`, `#23`, `#25`; `NUMERIC`-evaluated aggregates/percentages with `BIGINT` accumulator guards |
+| Same-user, `USER_SAVINGS` wallet-scope & same-workflow referential parity (zero `MATCH SIMPLE` NULL-bypass) | **Database-Enforced (`DESIGN_APPROVED` — Untested; Day 1 PG Suite)** | Typed wallet/beneficiary FKs on `#11`, `#18`; `(id, user_id, account_scope, wallet_type)` `USER_SAVINGS` FKs on `#14`, `#15`; multi-column composite FKs across `#11`–`#25` |
+| Anonymous & authenticated `idempotency_records` uniqueness + webhook/partial-refund deduplication | **Database-Enforced (`DESIGN_APPROVED` — Untested; Day 1 PG Suite)** | Paired partial unique indexes (`user_id IS NOT NULL` / `user_id IS NULL`) on `#6`; `webhook_events UNIQUE` (`#24`) + `UNIQUE (webhook_event_id)` & `UNIQUE (provider, provider_refund_reference)` (`#13`, allowing multiple partial refunds per dispute) |
+| Cumulative reversal cap, `is_full_reversal` consistency, chargeback cap (`<= net_amount_kobo`) & restoration parity (`restored_kobo <= amount_drawn_kobo`) | **Database-Enforced (`DESIGN_APPROVED` — Requires Day 1 Live PG Privilege Test)** | `paysplit_owner` DDL ownership + idempotent `CREATE ROLE paysplit_app` bootstrap DDL + column `REVOKE UPDATE` from `paysplit_app` + `SECURITY DEFINER` (`SET search_path = pg_catalog`, `REVOKE EXECUTE FROM PUBLIC`, valid SQL `COALESCE(...)`) `AFTER INSERT` lock/increment triggers + `CHECK` bounds + deferred `NUMERIC` sum/consistency triggers |
+| Typed `reconciliation_conflicts`, typed `split_execution_funding_sources`, typed `salary_funding_adjustments` & `outbox_jobs` fencing/lease/DLQ bounds | **Database-Enforced (`DESIGN_APPROVED` — Untested; Day 1 PG Suite)** | Mutually exclusive `CHECK` constraints on `#14`, `#17`, `#18`, `#23`, `#25` and status/fencing-token/generation/lease/attempt/DLQ `CHECK` constraints on `#7` |
+| At most one `AUTOMATIC` split per salary; 1 rule/destination; `CASE`-insensitive goal wallet names | **Database-Enforced (`DESIGN_APPROVED` — Untested; Day 1 PG Suite)** | Partial unique indexes on `split_executions`, `allocation_rules`, `wallets` (`LOWER(name)`) |
+| `ledger_entries.balance_after_kobo`, `unallocated_available_kobo` equation & conflict-recovery source bounds, KYC `APPROVED` gate, active rules, `Run Now` revalidation, canonical `0..12` lock order & topological insert order | **Transactionally Enforced (`DESIGN_APPROVED` — Untested; Day 3–4 PG Suite)** | `ledger`, `allocation`, `collections`, `payouts`, & `reconciliation` ACID procedures locking strictly in canonical order `0..12` + parent-to-child topological insertion + post-lock revalidation |
+| Fenced outbox worker claim, lease recovery, stale-worker rejection, crash-loop `attempt_count`, uncertain hold reconciliation, DLQ & audited replay | **Transactionally Enforced (`DESIGN_APPROVED` — Untested; Day 3–5 Suite)** | `FOR UPDATE SKIP LOCKED` incrementing `attempt_count` + `claim_generation` + fresh `claim_fencing_token` + conditional fenced finalization + expired-lease DLQ sweep + `UNCERTAIN` hold + `FINANCE_ADMIN` audited replay |
+| Global trial balance (`SUM(balance_kobo) = 0`), `wallets.balance_kobo` vs `ledger_entries` drift, per-salary & unlinked-return equation audit, DLQ & external cron health | **Operationally Monitored (`DESIGN_APPROVED` — Untested; `OD-12` Probe)** | Scheduled/on-demand `NUMERIC` verification queries & Admin alerts |

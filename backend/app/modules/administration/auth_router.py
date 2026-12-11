@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings
 from app.core.exceptions import ApiError
 from app.core.rate_limit import enforce_rate_limit
-from app.core.security import hash_password, verify_password
+from app.core.security import hash_password, validate_strong_password, verify_password
 from app.db.session import get_app_settings, get_db_session
 from app.models.identity import User
 from app.modules.audit.service import record_audit_log
@@ -48,6 +48,7 @@ class AdminResetPasswordReq(BaseModel):
 
     @model_validator(mode="after")
     def _match(self) -> "AdminResetPasswordReq":
+        validate_strong_password(self.new_password)
         if self.new_password != self.confirm_password:
             raise ValueError("new_password and confirm_password must match.")
         return self
@@ -66,6 +67,7 @@ class AdminChangePasswordReq(BaseModel):
 
     @model_validator(mode="after")
     def _match(self) -> "AdminChangePasswordReq":
+        validate_strong_password(self.new_password)
         if self.new_password != self.confirm_password:
             raise ValueError("new_password and confirm_password must match.")
         return self

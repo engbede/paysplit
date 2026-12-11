@@ -20,6 +20,7 @@ from app.core.rate_limit import enforce_rate_limit
 from app.core.security import (
     hash_opaque_token,
     hash_password,
+    validate_strong_password,
     verify_password,
 )
 from app.db.session import get_app_settings, get_db_session, get_session_factory
@@ -133,6 +134,7 @@ class RegisterReq(BaseModel):
 
     @model_validator(mode="after")
     def _passwords_match(self) -> "RegisterReq":
+        validate_strong_password(self.password)
         if self.password != self.confirm_password:
             raise ValueError("password and confirm_password must match.")
         return self
@@ -159,6 +161,7 @@ class ResetPasswordReq(BaseModel):
 
     @model_validator(mode="after")
     def _match(self) -> "ResetPasswordReq":
+        validate_strong_password(self.new_password)
         if self.new_password != self.confirm_password:
             raise ValueError("new_password and confirm_password must match.")
         return self
@@ -178,6 +181,7 @@ class ChangePasswordReq(BaseModel):
 
     @model_validator(mode="after")
     def _match(self) -> "ChangePasswordReq":
+        validate_strong_password(self.new_password)
         if self.new_password != self.confirm_password:
             raise ValueError("new_password and confirm_password must match.")
         return self

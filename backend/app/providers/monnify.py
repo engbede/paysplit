@@ -127,6 +127,8 @@ class MonnifyClient:
             "customerName": full_name,
             "getAllAvailableBanks": True,
         }
+        if self.settings.sandbox_mode:
+            payload["bvn"] = "22222222222"
         async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
             headers = await self._bearer_headers(client)
             resp = await client.post(
@@ -134,6 +136,18 @@ class MonnifyClient:
                 headers=headers,
                 json=payload,
             )
+            if resp.status_code == 422:
+                err_data = resp.json() if resp.content else {}
+                err_msg = str(err_data.get("responseMessage") or "")
+                if "same reference" in err_msg.lower() or "already" in err_msg.lower():
+                    resp = await client.get(
+                        f"{self.base_url}/api/v2/bank-transfer/reserved-accounts/{account_ref}",
+                        headers=headers,
+                    )
+                else:
+                    raise RuntimeError(
+                        f"Monnify rejected reserved account (422): {err_msg or resp.text}"
+                    )
         resp.raise_for_status()
         body = resp.json().get("responseBody") or {}
         accounts = body.get("accounts") or []

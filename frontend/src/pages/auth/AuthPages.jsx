@@ -164,6 +164,14 @@ export function LoginModalContent({ navigate, onSuccess }) {
   );
 }
 
+const PASSWORD_RULES = [
+  { id: 'len', label: 'At least 8 characters', test: (pw) => pw.length >= 8 },
+  { id: 'upper', label: 'One uppercase letter (A-Z)', test: (pw) => /[A-Z]/.test(pw) },
+  { id: 'lower', label: 'One lowercase letter (a-z)', test: (pw) => /[a-z]/.test(pw) },
+  { id: 'num', label: 'One number (0-9)', test: (pw) => /\d/.test(pw) },
+  { id: 'sym', label: 'One special symbol (!@#$...)', test: (pw) => /[^A-Za-z0-9\s]/.test(pw) },
+];
+
 export function SignupModalContent({ onRegistered, onSwitchLogin }) {
   const [form, setForm] = useState({
     first_name: '',
@@ -182,6 +190,11 @@ export function SignupModalContent({ onRegistered, onSwitchLogin }) {
     e.preventDefault();
     setError(null);
     setFieldError('');
+    const failedRule = PASSWORD_RULES.find((r) => !r.test(form.password));
+    if (failedRule) {
+      setFieldError(`Password requirement missing: ${failedRule.label}.`);
+      return;
+    }
     if (form.password !== form.confirm_password) {
       setFieldError('Passwords do not match.');
       return;
@@ -246,9 +259,9 @@ export function SignupModalContent({ onRegistered, onSwitchLogin }) {
               id="reg-password"
               type={showPassword ? 'text' : 'password'}
               autoComplete="new-password"
-              minLength={12}
+              minLength={8}
               required
-              placeholder="Min 12 characters"
+              placeholder="Min 8 chars (A-Z, a-z, 0-9, symbol)"
               value={form.password}
               onChange={(e) => setForm({ ...form, password: e.target.value })}
             />
@@ -261,6 +274,23 @@ export function SignupModalContent({ onRegistered, onSwitchLogin }) {
               {showPassword ? <EyeOffIcon /> : <EyeIcon />}
             </button>
           </div>
+          <ul
+            aria-label="Password strength requirements"
+            style={{ listStyle: 'none', padding: 0, margin: '8px 0 0', display: 'grid', gap: '4px', fontSize: '12px' }}
+          >
+            {PASSWORD_RULES.map((rule) => {
+              const passed = rule.test(form.password);
+              return (
+                <li
+                  key={rule.id}
+                  style={{ color: passed ? '#15803d' : '#64748b', display: 'flex', alignItems: 'center', gap: '6px' }}
+                >
+                  <span aria-hidden="true">{passed ? '✓' : '○'}</span>
+                  <span>{rule.label}</span>
+                </li>
+              );
+            })}
+          </ul>
         </div>
 
         <div className="auth-modal-field">
@@ -270,7 +300,7 @@ export function SignupModalContent({ onRegistered, onSwitchLogin }) {
               id="reg-confirm"
               type={showConfirmPassword ? 'text' : 'password'}
               autoComplete="new-password"
-              minLength={12}
+              minLength={8}
               required
               placeholder="Re-enter password"
               value={form.confirm_password}

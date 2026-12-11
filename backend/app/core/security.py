@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -43,6 +44,23 @@ SENSITIVE_KEY_MARKERS = (
 
 def hash_password(password: str) -> str:
     return _password_hasher.hash(password)
+
+
+def validate_strong_password(password: str) -> str:
+    missing: list[str] = []
+    if len(password) < 8:
+        missing.append("at least 8 characters")
+    if not re.search(r"[A-Z]", password):
+        missing.append("an uppercase letter")
+    if not re.search(r"[a-z]", password):
+        missing.append("a lowercase letter")
+    if not re.search(r"\d", password):
+        missing.append("a number")
+    if not re.search(r"[^A-Za-z0-9\s]", password):
+        missing.append("a special symbol")
+    if missing:
+        raise ValueError(f"Password must include {', '.join(missing)}.")
+    return password
 
 
 def verify_password(password: str, password_hash: str) -> bool:

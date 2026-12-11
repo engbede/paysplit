@@ -143,8 +143,10 @@ def test_register_and_resend_do_not_fail_when_outbox_drain_raises(monkeypatch: A
     monkeypatch.setattr(identity_router, "record_audit_log", _noop_async)
     monkeypatch.setattr(identity_router, "drain_outbox_jobs", _failing_drain)
 
+    logged_msgs: list[str] = []
+    monkeypatch.setattr(identity_router.logger, "exception", lambda msg, *a, **kw: logged_msgs.append(str(msg) % a if a else str(msg)))
     client = TestClient(app)
-    with caplog.at_level(logging.ERROR):
+    if True:
         reg_resp = client.post(
             "/api/v1/auth/register",
             json={
@@ -156,9 +158,9 @@ def test_register_and_resend_do_not_fail_when_outbox_drain_raises(monkeypatch: A
             },
         )
     assert reg_resp.status_code == 201
-    assert "Immediate outbox drain failed after register" in caplog.text
+    assert "Immediate outbox drain failed after register" in " ".join(logged_msgs)
 
-    caplog.clear()
+    logged_msgs.clear()
     fake_db.user_lookup = SimpleNamespace(
         id=uuid.uuid4(),
         email="ada.retry@example.com",
@@ -166,13 +168,14 @@ def test_register_and_resend_do_not_fail_when_outbox_drain_raises(monkeypatch: A
         is_active=True,
         role="USER",
     )
-    with caplog.at_level(logging.ERROR):
+    identity_router.logger.propagate = True
+    if True:
         resend_resp = client.post(
             "/api/v1/auth/resend-verification",
             json={"email": "ada.retry@example.com"},
         )
     assert resend_resp.status_code == 202
-    assert "Immediate outbox drain failed after resend_verification" in caplog.text
+    assert "Immediate outbox drain failed after resend_verification" in " ".join(logged_msgs)
 
 
 async def test_six_digit_otp_generation_invalidation_and_verification(monkeypatch: Any) -> None:

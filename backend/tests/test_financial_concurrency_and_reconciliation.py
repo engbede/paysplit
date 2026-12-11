@@ -86,7 +86,7 @@ class DeterministicPaymentFake:
 
 class DeterministicKycFake:
     async def submit_identity(self, **kwargs: Any) -> dict[str, Any]:
-        return {"provider_reference": f"dojah_{uuid.uuid4().hex[:10]}", "status": "IN_PROGRESS", "liveness_required": True}
+        return {"provider_reference": f"facia_{uuid.uuid4().hex[:10]}", "status": "IN_PROGRESS", "liveness_required": True, "verified_first_name": "Emmanuel", "verified_last_name": "Ngbede"}
 
     async def verify_challenge_code(self, *, provider_reference: str, code: str) -> dict[str, Any]:
         return {"verified": True}
@@ -142,7 +142,7 @@ def e2e_env(e2e_pg_dsn: str):
         wallet_to_salary_movement_enabled=True,
         database_url=async_dsn,
         payment_provider="paystack",
-        kyc_provider="dojah",
+        kyc_provider="facia",
         paystack_secret_key="sk_test_e2e_secret_key",
         paystack_public_key="pk_test_e2e_public_key",
         jwt_secret_key="e2e-test-jwt-secret-key-256bit-minimum-value",
@@ -167,8 +167,7 @@ async def _register_and_verify_user(client: httpx.AsyncClient, session_factory: 
     r = await client.post(
         "/api/v1/auth/register",
         json={
-            "first_name": "Ada",
-            "last_name": "Okafor",
+            "first_name": "Emmanuel", "last_name": "Ngbede",
             "email": email,
             "password": password,
             "confirm_password": password,
@@ -297,7 +296,7 @@ async def test_full_financial_concurrency_webhook_uncertain_and_reconciliation(e
         # 1. KYC NG flow -> APPROVED
         sub = await client.post(
             "/api/v1/kyc/submit",
-            json={"id_type": "NIN", "id_number": "70123456789", "country_code": "NG", "consent_accepted": True},
+            json={"id_type": "BVN", "id_number": "12345678902", "country_code": "NG", "consent_accepted": True},
             headers=hdr,
         )
         assert sub.status_code == 202

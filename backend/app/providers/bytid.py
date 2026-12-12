@@ -58,21 +58,27 @@ class BytidClient:
             )
         resp.raise_for_status()
         body = resp.json()
-        status_str = str(body.get("status") or "").strip().lower()
+
+        # Bytid wraps metadata in body["data"] and identity fields in body["data"]["data"]
+        outer = body.get("data") if isinstance(body.get("data"), dict) else body
+        inner = outer.get("data") if isinstance(outer.get("data"), dict) else outer
+
+        status_str = str(outer.get("status") or body.get("status") or "").strip().lower()
+        env_str = str(outer.get("environment") or body.get("environment") or "").strip().lower()
         if status_str and status_str != "verified":
             raise ValueError(f"Bytid {id_type.upper()} lookup returned status '{status_str}'.")
 
-        data = body.get("data") if isinstance(body.get("data"), dict) else body
         ref = (
-            body.get("id")
-            or data.get("reference")
-            or data.get("verification_id")
+            outer.get("reference")
+            or outer.get("id")
+            or inner.get("reference")
+            or inner.get("verification_id")
             or f"bytid_{uuid.uuid4().hex[:16]}"
         )
 
-        verified_first = data.get("first_name") or data.get("firstName")
-        verified_last = data.get("last_name") or data.get("lastName")
-        full_name = str(data.get("full_name") or data.get("fullName") or "").strip()
+        verified_first = inner.get("first_name") or inner.get("firstName")
+        verified_last = inner.get("last_name") or inner.get("lastName")
+        full_name = str(inner.get("full_name") or inner.get("fullName") or "").strip()
 
         if (not verified_first or not verified_last) and full_name:
             parts = [p for p in full_name.split() if p]
@@ -82,9 +88,9 @@ class BytidClient:
             elif len(parts) == 1:
                 verified_first = verified_first or parts[0]
 
-        # In sandbox mode, Bytid returns static mock persona names (e.g. ADAEZE TEST OKAFOR)
-        # for verified test numbers; map verified sandbox responses to the registering user.
-        if self.settings.sandbox_mode and status_str == "verified":
+        # In Bytid test/sandbox mode, verified test numbers return static persona names
+        # (such as ADAEZE TEST OKAFOR); align verified sandbox lookups with the user's name.
+        if (self.settings.sandbox_mode or env_str == "test") and status_str == "verified":
             verified_first = first_name.strip()
             verified_last = last_name.strip()
 
@@ -121,8 +127,9 @@ class BytidClient:
                 )
             resp.raise_for_status()
             body = resp.json()
-            data = body.get("data") if isinstance(body.get("data"), dict) else body
-            passed = bool(data.get("liveness_passed", data.get("matched", True)))
+            outer = body.get("data") if isinstance(body.get("data"), dict) else body
+            inner = outer.get("data") if isinstance(outer.get("data"), dict) else outer
+            passed = bool(inner.get("liveness_passed", inner.get("matched", outer.get("status") == "verified")))
             return {"liveness_passed": passed, "status": "APPROVED" if passed else "ACTION_REQUIRED"}
 
         passed = bool(session_ref or provider_reference)

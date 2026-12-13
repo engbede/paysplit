@@ -921,81 +921,128 @@ export function AdminLoginPage({ navigate }) {
   };
 
   return (
-    <div className="admin-auth-page fade-in">
-      <header>
+    <div className="ps-admin-login-shell fade-in">
+      <header className="ps-admin-login-header">
         <PaySplitLogo />
       </header>
 
-      <main className="admin-auth-box stack-md">
-        <div className="stack-xs">
-          <h1>Welcome back!</h1>
-          <p className="muted text-sm">Sign in to the PaySplit Operations Console.</p>
-        </div>
-
-        <SessionExpiredBanner message={sessionExpiredReason} onDismiss={clearExpiredBanner} />
-        <ApiAlert error={error} />
-
-        <form onSubmit={handleSubmit} className="stack-md">
-          <div>
-            <label htmlFor="admin-email">Email</label>
-            <input
-              id="admin-email"
-              type="email"
-              autoComplete="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="admin@paysplit.ng"
-            />
+      <main className="ps-admin-login-main">
+        <div className="ps-admin-login-box">
+          <div className="ps-admin-login-head">
+            <h1>Welcome back!</h1>
+            <p>Please enter your details, to log in to your account</p>
           </div>
 
-          <div>
-            <label htmlFor="admin-password">Password</label>
-            <div className="password-input-wrap">
+          <SessionExpiredBanner message={sessionExpiredReason} onDismiss={clearExpiredBanner} />
+          <ApiAlert error={error} />
+
+          <form onSubmit={handleSubmit} className="ps-admin-login-form">
+            <div className="kyc-field">
+              <label htmlFor="admin-email">Email</label>
               <input
-                id="admin-password"
-                type={showPassword ? 'text' : 'password'}
-                autoComplete="current-password"
+                id="admin-email"
+                type="email"
+                autoComplete="email"
                 required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="Enter your email"
               />
+            </div>
+
+            <div className="kyc-field">
+              <label htmlFor="admin-password">Password</label>
+              <div className="password-input-wrap">
+                <input
+                  id="admin-password"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete="current-password"
+                  required
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="*******"
+                />
+                <button
+                  type="button"
+                  className="password-eye-btn"
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  onClick={() => setShowPassword((v) => !v)}
+                >
+                  {showPassword ? (
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                      <path
+                        d="M3 3l18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.9 5.1A10.4 10.4 0 0 1 12 5c5 0 9.3 3.1 11 7.5a11.7 11.7 0 0 1-4.2 5.2M6.5 6.5A11.8 11.8 0 0 0 1 12.5C2.7 16.9 7 20 12 20c1.9 0 3.7-.5 5.3-1.3"
+                        stroke="currentColor"
+                        strokeWidth="1.7"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  ) : (
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                      <path
+                        d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12Z"
+                        stroke="currentColor"
+                        strokeWidth="1.7"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                      <circle cx="12" cy="12" r="3" stroke="currentColor" strokeWidth="1.7" />
+                    </svg>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            <div className="ps-admin-login-meta">
+              <label htmlFor="admin-remember" className="ps-admin-remember-label">
+                <input
+                  id="admin-remember"
+                  type="checkbox"
+                  checked={rememberDays}
+                  onChange={(e) => setRememberDays(e.target.checked)}
+                />
+                <span>Remember for 30 days</span>
+              </label>
+
               <button
                 type="button"
-                className="password-eye-btn"
-                aria-label={showPassword ? 'Hide password' : 'Show password'}
-                onClick={() => setShowPassword((v) => !v)}
+                className="ps-admin-forgot-link"
+                onClick={() => navigate('/admin/forgot-password')}
               >
-                {showPassword ? 'Hide' : 'Show'}
+                Forgot password
               </button>
             </div>
-          </div>
 
-          <div className="row-between text-sm">
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', marginBottom: 0, fontWeight: 500 }}>
-              <input
-                id="admin-remember"
-                type="checkbox"
-                style={{ width: 'auto' }}
-                checked={rememberDays}
-                onChange={(e) => setRememberDays(e.target.checked)}
-              />
-              <span>Remember for 30 days</span>
-            </label>
+            <div className="ps-admin-login-divider" />
 
-            <UiButton variant="textlink" size="sm" onClick={() => navigate('/admin/forgot-password')}>
-              Forgot password
-            </UiButton>
-          </div>
-
-          <UiButton type="submit" variant="primary" size="lg" disabled={loading}>
-            {loading ? 'Signing in...' : 'Confirm'}
-          </UiButton>
-        </form>
+            <button type="submit" className="ps-admin-confirm-btn" disabled={loading}>
+              {loading ? 'Signing in...' : 'Confirm'}
+            </button>
+          </form>
+        </div>
       </main>
 
-      <footer className="admin-auth-footer">
-        Paysplit 2026
+      <footer className="ps-admin-login-footer">
+        <div className="ps-admin-footer-left">
+          <strong>Paysplit 2026</strong>
+          <a href="#terms" onClick={(e) => e.preventDefault()}>
+            Terms of Use
+          </a>
+          <a href="#privacy" onClick={(e) => e.preventDefault()}>
+            Privacy Policy
+          </a>
+        </div>
+
+        <div className="ps-admin-footer-right">
+          <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <circle cx="10" cy="10" r="7.5" stroke="currentColor" strokeWidth="1.4" />
+            <ellipse cx="10" cy="10" rx="3.4" ry="7.5" stroke="currentColor" strokeWidth="1.4" />
+            <path d="M2.8 10h14.4" stroke="currentColor" strokeWidth="1.4" />
+          </svg>
+          <strong>English</strong>
+          <span className="ps-admin-region">United States</span>
+        </div>
       </footer>
     </div>
   );

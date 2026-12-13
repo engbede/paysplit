@@ -1603,13 +1603,14 @@
 /* Full-Bleed Edge-to-Edge Landing Page (/images/landing-bg.jpg) */
 .landing-desktop-stage {
   width: 100vw;
-  min-height: 100vh;
+  height: 100vh;
+  min-height: 640px;
   position: relative;
   overflow: hidden;
   background-color: #05080E;
   background-image: url('/images/landing-bg.jpg');
-  background-size: cover;
-  background-position: center;
+  background-size: 100% 100%;
+  background-position: center bottom;
   background-repeat: no-repeat;
 }
 
@@ -1658,7 +1659,7 @@
 
 .landing-store-slot {
   position: absolute;
-  left: 4.2%;
+  left: 4.35%;
   top: 55.5%;
   z-index: 10;
   display: flex;
@@ -4730,4 +4731,907 @@
 
 .ps-onboard-start-btn:hover {
   background: #1d88e0;
+}
+
+
+/* === Figma Admin Login Page === */
+.ps-admin-login-shell {
+  min-height: 100vh;
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.ps-admin-login-header {
+  padding: 20px 32px;
+  border-bottom: 1px solid #f1f5f9;
+}
+
+.ps-admin-login-main {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px 20px;
+}
+
+.ps-admin-login-box {
+  width: 100%;
+  max-width: 390px;
+}
+
+.ps-admin-login-head {
+  text-align: center;
+  margin-bottom: 24px;
+}
+
+.ps-admin-login-head h1 {
+  margin: 0 0 6px;
+  font-size: 1.5rem;
+  font-weight: 700;
+  color: #0b121e;
+  letter-spacing: -0.02em;
+}
+
+.ps-admin-login-head p {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--gray-500, #6b7280);
+}
+
+.ps-admin-login-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.ps-admin-login-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.78rem;
+  margin-top: -2px;
+}
+
+.ps-admin-remember-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  font-weight: 500;
+  color: #111827;
+  cursor: pointer;
+}
+
+.ps-admin-remember-label input {
+  width: 15px;
+  height: 15px;
+  accent-color: #2b9af3;
+}
+
+.ps-admin-forgot-link {
+  border: 0;
+  background: transparent;
+  color: #2b9af3;
+  font-size: 0.78rem;
+  font-weight: 500;
+  padding: 0;
+  cursor: pointer;
+}
+
+.ps-admin-forgot-link:hover {
+  text-decoration: underline;
+}
+
+.ps-admin-login-divider {
+  height: 1px;
+  background: #f1f5f9;
+  margin: 6px 0 4px;
+}
+
+.ps-admin-confirm-btn {
+  width: 100%;
+  height: 44px;
+  border-radius: 10px;
+  border: 0;
+  background: #2b9af3;
+  color: #ffffff;
+  font-size: 0.88rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ps-admin-confirm-btn:hover:not(:disabled) {
+  background: #1d88e0;
+}
+
+.ps-admin-confirm-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.ps-admin-login-footer {
+  padding: 18px 32px;
+  border-top: 1px solid #f1f5f9;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  font-size: 0.76rem;
+  color: #0b121e;
+}
+
+.ps-admin-footer-left,
+.ps-admin-footer-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.ps-admin-footer-left a {
+  color: var(--gray-400, #9ca3af);
+  text-decoration: underline;
+}
+
+.ps-admin-footer-right {
+  gap: 6px;
+  color: #4b5563;
+}
+
+.ps-admin-region {
+  color: var(--gray-400, #9ca3af);
+  text-decoration: underline;
+}
+
+
+/* === Figma Admin Overview Page === */
+.ps-adm-greeting {
+  margin: 0 0 4px;
+  font-size: 1.85rem;
+  font-weight: 500;
+  color: #0b121e;
+  letter-spacing: -0.02em;
+}
+
+.ps-adm-date {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--gray-500, #6b7280);
+}
+
+.ps-adm-date strong {
+  color: #0b121e;
+  font-weight: 600;
+}
+
+.ps-adm-dual-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+  align-items: start;
+}
+
+@media (max-width: 1120px) {
+  .ps-adm-dual-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+
+/* === Figma Admin Overview Width & Overflow Fix === */
+.ps-page-shell {
+  max-width: 1320px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.ps-adm-outer-wrap {
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.ps-adm-dual-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+  gap: 18px;
+  align-items: start;
+  width: 100%;
+}
+
+.ps-adm-panel {
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
+  padding: 18px 16px;
+}
+
+.ps-adm-panel .desktop-table-wrap {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  display: block;
+}
+
+.ps-adm-panel .ps-figma-table {
+  width: 100% !important;
+  min-width: 0 !important;
+  border-collapse: collapse;
+}
+
+.ps-adm-panel .ps-figma-table th,
+.ps-adm-panel .ps-figma-table td {
+  padding: 11px 7px !important;
+  font-size: 0.78rem;
+  vertical-align: middle;
+}
+
+.ps-adm-panel .ps-figma-table th:first-child,
+.ps-adm-panel .ps-figma-table td:first-child {
+  padding-left: 8px !important;
+}
+
+.ps-adm-panel .ps-figma-table th:last-child,
+.ps-adm-panel .ps-figma-table td:last-child {
+  padding-right: 8px !important;
+  text-align: right;
+}
+
+.ps-adm-email-clip {
+  display: block;
+  max-width: 185px;
+  font-size: 0.72rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 1200px) {
+  .ps-adm-dual-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+
+/* === Figma Admin Manage Users Page === */
+.ps-adm-3kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.ps-adm-users-table {
+  width: 100% !important;
+  min-width: 0 !important;
+}
+
+.ps-adm-users-table th,
+.ps-adm-users-table td {
+  padding: 12px 10px !important;
+  font-size: 0.78rem;
+  vertical-align: middle;
+}
+
+.ps-adm-emp-link {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: #0b121e;
+  cursor: pointer;
+  text-align: left;
+  display: block;
+}
+
+.ps-adm-emp-link:hover {
+  color: #2b9af3;
+}
+
+.ps-adm-action-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.ps-adm-pay-btn {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 7px;
+  border: 0;
+  background: #2b9af3;
+  color: #ffffff;
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ps-adm-pay-btn:hover:not(:disabled) {
+  background: #1d88e0;
+}
+
+.ps-adm-pay-btn.disabled,
+.ps-adm-pay-btn:disabled {
+  background: #e5e7eb;
+  color: #9ca3af;
+  cursor: not-allowed;
+}
+
+.ps-pagination-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ps-page-num,
+.ps-page-arrow {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 0;
+  background: transparent;
+  color: #4b5563;
+  font-size: 0.76rem;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.ps-page-num.active {
+  background: #0b121e;
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.ps-page-arrow {
+  border: 1px solid #e5e7eb;
+  background: #ffffff;
+}
+
+.ps-page-arrow:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+@media (max-width: 960px) {
+  .ps-adm-3kpi-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+
+/* === Figma Admin Employee Detail Page === */
+.ps-adm-user-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 20px 24px;
+  border-radius: 16px;
+  background: #faf9f6;
+  border: 1px solid #f3f1ec;
+}
+
+.ps-adm-user-id-left {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.ps-adm-user-avatar {
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #2b9af3 0%, #0b121e 100%);
+  color: #ffffff;
+  font-size: 1.2rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ps-adm-user-name-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 4px;
+}
+
+.ps-adm-user-name-row h2 {
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 600;
+  color: #0b121e;
+}
+
+.ps-adm-user-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 0.78rem;
+  color: var(--gray-500, #6b7280);
+}
+
+.ps-adm-user-meta-row strong {
+  color: #0b121e;
+  font-weight: 500;
+}
+
+.ps-adm-subtab-strip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid #f1f5f9;
+  width: fit-content;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.ps-adm-subtab {
+  border: 0;
+  background: transparent;
+  padding: 7px 14px;
+  border-radius: 7px;
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--gray-500, #6b7280);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ps-adm-subtab.active {
+  background: #ffffff;
+  color: #0b121e;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+}
+
+
+/* === Figma Admin Employee Wallets Tab === */
+.ps-adm-wallet-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.ps-adm-wallet-card {
+  border-radius: 16px;
+  border: 1px solid #e5e7eb;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.ps-adm-wallet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ps-adm-wallet-title-group {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.ps-adm-wallet-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ps-adm-wallet-name {
+  display: block;
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: #0b121e;
+}
+
+.ps-adm-wallet-cat {
+  display: block;
+  font-size: 0.72rem;
+  color: var(--gray-500, #6b7280);
+}
+
+.ps-adm-wallet-bal {
+  font-size: 1.25rem;
+  font-weight: 600;
+  color: #0b121e;
+  white-space: nowrap;
+}
+
+.ps-adm-wallet-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ps-adm-wallet-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.72rem;
+  color: var(--gray-500, #6b7280);
+}
+
+.ps-adm-wallet-progress-meta strong {
+  color: #0b121e;
+  font-weight: 700;
+}
+
+.ps-adm-striped-track {
+  width: 100%;
+  height: 16px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.06);
+  position: relative;
+  overflow: visible;
+  display: flex;
+  align-items: center;
+}
+
+.ps-adm-striped-fill {
+  height: 16px;
+  border-radius: 999px;
+  background: repeating-linear-gradient(
+    -55deg,
+    #18181b,
+    #18181b 6px,
+    #27272a 6px,
+    #27272a 12px
+  );
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.ps-adm-striped-knob {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #ffffff 0%, #d4d4d8 65%, #71717a 100%);
+  border: 2px solid #52525b;
+  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.25);
+  margin-right: -4px;
+  flex-shrink: 0;
+}
+
+.ps-adm-wallet-foot {
+  border-top: 1px dashed rgba(15, 23, 42, 0.1);
+  padding-top: 12px;
+  text-align: center;
+  font-size: 0.72rem;
+  color: var(--gray-500, #6b7280);
+}
+
+@media (max-width: 1040px) {
+  .ps-adm-wallet-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+
+/* === Figma Card Soft Fade & Profile Verification Tab === */
+.ps-adm-user-banner {
+  background: linear-gradient(180deg, #faf8f5 0%, #fcfbf9 65%, #ffffff 100%) !important;
+  border: 1px solid #f2efe9 !important;
+  border-bottom-color: rgba(242, 239, 233, 0.35) !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.02);
+}
+
+.ps-wd-kpi-card {
+  background: linear-gradient(180deg, #eef6ff 0%, #f6faff 55%, #ffffff 100%) !important;
+  border: 1px solid #e2eefc !important;
+  border-bottom-color: rgba(226, 238, 252, 0.3) !important;
+  border-radius: 16px !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.02);
+}
+
+.ps-dest-container {
+  background: linear-gradient(180deg, #ffffff 0%, #fcfcfd 100%) !important;
+  border: 1px solid #eaecf0 !important;
+  border-bottom-color: rgba(234, 236, 240, 0.45) !important;
+  border-radius: 20px !important;
+}
+
+.ps-panel {
+  border: 1px solid #eef0f4 !important;
+  border-bottom-color: rgba(238, 240, 244, 0.5) !important;
+  border-radius: 16px !important;
+  background: #ffffff !important;
+}
+
+.ps-adm-profile-grid {
+  display: grid;
+  grid-template-columns: minmax(280px, 330px) minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.ps-adm-detail-box {
+  border: 1px solid #eef0f4;
+  border-bottom-color: rgba(238, 240, 244, 0.55);
+  border-radius: 14px;
+  background: linear-gradient(180deg, #fcfcfd 0%, #ffffff 100%);
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.ps-adm-detail-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ps-adm-detail-label {
+  display: block;
+  font-size: 0.72rem;
+  color: var(--gray-400, #9ca3af);
+  margin-bottom: 3px;
+}
+
+.ps-adm-acct-num {
+  font-size: 1.55rem;
+  font-weight: 500;
+  color: #0b121e;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+.ps-adm-detail-item {
+  display: flex;
+  flex-direction: column;
+}
+
+.ps-adm-detail-val {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: #0b121e;
+}
+
+.ps-adm-kyc-list {
+  border: 1px solid #eef0f4;
+  border-bottom-color: rgba(238, 240, 244, 0.55);
+  border-radius: 14px;
+  background: linear-gradient(180deg, #fcfcfd 0%, #ffffff 100%);
+  padding: 6px 20px;
+}
+
+.ps-adm-kyc-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 0;
+  border-bottom: 1px solid #f3f4f6;
+}
+
+.ps-adm-kyc-row:last-child {
+  border-bottom: 0;
+}
+
+.ps-adm-kyc-title {
+  display: block;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: #0b121e;
+  margin-bottom: 3px;
+}
+
+.ps-adm-kyc-sub {
+  font-size: 0.73rem;
+  color: var(--gray-400, #9ca3af);
+}
+
+.ps-adm-kyc-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+.ps-adm-kyc-by {
+  font-size: 0.71rem;
+  color: var(--gray-400, #9ca3af);
+}
+
+@media (max-width: 960px) {
+  .ps-adm-profile-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+
+/* === Figma Admin Settings Page === */
+.ps-adm-settings-grid {
+  display: grid;
+  grid-template-columns: minmax(270px, 315px) minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.ps-adm-settings-aside {
+  border-radius: 16px;
+  background: linear-gradient(180deg, #e7f3fe 0%, #f4f9ff 48%, #ffffff 100%);
+  border: 1px solid #dbeafe;
+  border-bottom-color: rgba(219, 234, 254, 0.35);
+  padding: 22px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.ps-adm-settings-avatar-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.ps-adm-settings-name {
+  display: block;
+  font-size: 1.2rem;
+  font-weight: 600;
+  color: #0b121e;
+  line-height: 1.2;
+}
+
+.ps-adm-settings-role {
+  display: block;
+  font-size: 0.76rem;
+  color: var(--gray-400, #9ca3af);
+  margin-top: 3px;
+}
+
+.ps-adm-settings-meta {
+  border-top: 1px solid rgba(15, 23, 42, 0.06);
+  padding-top: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: 0.78rem;
+}
+
+.ps-adm-settings-meta strong {
+  color: #0b121e;
+  font-weight: 600;
+}
+
+.ps-adm-settings-main {
+  padding: 20px 22px;
+}
+
+.ps-adm-settings-box {
+  border: 1px solid #eef0f4;
+  border-bottom-color: rgba(238, 240, 244, 0.5);
+  border-radius: 14px;
+  background: linear-gradient(180deg, #fcfcfd 0%, #ffffff 100%);
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.ps-adm-form-2col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.ps-adm-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ps-adm-field label {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: #0b121e;
+}
+
+.ps-adm-field input {
+  height: 42px;
+  border-radius: 10px;
+  border: 1px solid #e5e7eb;
+  background: #ffffff;
+  padding: 0 14px;
+  font-size: 0.82rem;
+  color: #0b121e;
+}
+
+.ps-adm-field input:disabled {
+  background: #f9fafb;
+  color: #6b7280;
+}
+
+.ps-adm-phone-group {
+  display: flex;
+  align-items: center;
+  height: 42px;
+  border-radius: 10px;
+  border: 1px solid #e5e7eb;
+  background: #ffffff;
+  overflow: hidden;
+}
+
+.ps-adm-phone-group select {
+  height: 100%;
+  border: 0;
+  border-right: 1px solid #e5e7eb;
+  background: transparent;
+  padding: 0 10px;
+  font-size: 0.82rem;
+  color: #0b121e;
+  cursor: pointer;
+}
+
+.ps-adm-phone-group input {
+  border: 0 !important;
+  height: 100% !important;
+  flex: 1;
+  min-width: 0;
+}
+
+.ps-adm-outline-sky-btn {
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 9px;
+  border: 1px solid #38bdf8;
+  background: #ffffff;
+  color: #0ea5e9;
+  font-size: 0.78rem;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ps-adm-outline-sky-btn:hover:not(:disabled) {
+  background: #f0f9ff;
+}
+
+.ps-adm-outline-sky-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.ps-adm-signout-btn {
+  width: 100%;
+  height: 42px;
+}
+
+@media (max-width: 960px) {
+  .ps-adm-settings-grid,
+  .ps-adm-form-2col {
+    grid-template-columns: 1fr;
+  }
 }

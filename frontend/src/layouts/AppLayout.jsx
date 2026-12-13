@@ -14,7 +14,6 @@ const CUSTOMER_TABS = [
 const ADMIN_TABS = [
   { path: '/admin/overview', matchPrefixes: ['/admin/overview'], exact: true, altExact: '/admin', label: 'Overview', mobileLabel: 'Overview' },
   { path: '/admin/users', matchPrefixes: ['/admin/users'], label: 'Manage Users', mobileLabel: 'Users' },
-  { path: '/admin/operations', matchPrefixes: ['/admin/operations', '/admin/reconciliation', '/admin/audit'], label: 'Operations', mobileLabel: 'Ops' },
   { path: '/admin/settings', matchPrefixes: ['/admin/settings'], label: 'Settings', mobileLabel: 'Settings' },
 ];
 

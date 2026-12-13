@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ApiAlert,
   EmptyState,
@@ -10,11 +10,97 @@ import {
 import { transactionsService } from '../../services/transactionsService';
 import { formatNairaFromKobo, formatUtcDateTime } from '../../utils/kobo';
 
+function formatReceiptTimestamp(isoStr) {
+  if (!isoStr) return '—';
+  const d = new Date(isoStr);
+  if (Number.isNaN(d.getTime())) return formatUtcDateTime(isoStr);
+  const datePart = d.toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+  const timePart = d.toLocaleTimeString('en-US', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+  return `${datePart} at ${timePart}`;
+}
+
+function formatFigmaTxDate(isoStr) {
+  if (!isoStr) return '—';
+  const d = new Date(isoStr);
+  if (Number.isNaN(d.getTime())) return formatUtcDateTime(isoStr);
+  const datePart = d.toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+  const timePart = d
+    .toLocaleTimeString('en-US', {
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+    })
+    .replace(' ', '');
+  return `${datePart} | ${timePart}`;
+}
+
+function classifyRowMeta(it) {
+  const rawType = (it.type || '').toUpperCase();
+  const isSalaryCredit =
+    rawType.includes('SALARY') ||
+    rawType.includes('CREDIT_CLASSIFIED') ||
+    rawType.includes('UNCLASSIFIED_CREDIT') ||
+    it.direction === 'CREDIT';
+  const isBeneficiary =
+    rawType.includes('PAYOUT') ||
+    rawType.includes('BENEFICIARY');
+
+  if (isSalaryCredit && !isBeneficiary && !rawType.includes('WALLET_ALLOCATION')) {
+    return {
+      group: 'ALL',
+      variant: 'salary',
+      category: 'Salary',
+      prefix: '',
+      amountClass: 'ps-tx-amt-salary',
+    };
+  }
+  if (isBeneficiary) {
+    return {
+      group: 'BENEFICIARY',
+      variant: 'beneficiary',
+      category: it.category || 'Beneficiary',
+      prefix: '-',
+      amountClass: 'ps-tx-amt-ben',
+    };
+  }
+  return {
+    group: 'WALLET',
+    variant: 'wallet',
+    category: it.category || 'Savings',
+    prefix: '-',
+    amountClass: 'ps-tx-amt-wallet',
+  };
+}
+
+function mapStatusLabel(status) {
+  const s = (status || '').toUpperCase();
+  if (s === 'SUCCESSFUL' || s === 'COMPLETED' || s === 'SETTLED') return { label: 'Success', tone: 'success' };
+  if (s === 'PENDING' || s === 'UNCERTAIN' || s === 'HELD_UNCLASSIFIED') return { label: 'Pending', tone: 'pending' };
+  if (s === 'REVERSED' || s === 'PARTIALLY_REVERSED') return { label: 'Reversed', tone: 'pending' };
+  if (s === 'FAILED') return { label: 'Failed', tone: 'failed' };
+  return { label: status || 'Success', tone: 'success' };
+}
+
 export function TransactionsPage({ navigate }) {
   const [items, setItems] = useState([]);
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
-  const [filters, setFilters] = useState({ q: '', type: '', status: '', from_date: '', to_date: '' });
+  const [totalItems, setTotalItems] = useState(0);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [tabFilter, setTabFilter] = useState('ALL'); // 'ALL' | 'WALLET' | 'BENEFICIARY'
+  const [selectedIds, setSelectedIds] = useState({});
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
@@ -27,49 +113,79 @@ export function TransactionsPage({ navigate }) {
   // Statement modal
   const [stmtOpen, setStmtOpen] = useState(false);
   const [stmtForm, setStmtForm] = useState({
-    format: 'pdf',
+    format: 'csv',
     preset: 'last_30_days',
     from_date: '',
     to_date: '',
   });
 
   const loadFeed = useCallback(
-    async (targetPage = page) => {
+    async (targetPage = page, queryText = searchQuery) => {
       setLoading(true);
       setError(null);
       try {
         const res = await transactionsService.list({
-          ...filters,
+          q: queryText.trim() || undefined,
           page: targetPage,
-          page_size: 20,
+          page_size: 10,
         });
         setItems(res.items || []);
-        setTotalPages(res.total_pages || 1);
+        setTotalPages(Math.max(1, res.total_pages || 1));
+        setTotalItems(res.total_items ?? (res.items || []).length);
       } catch (err) {
         setError(err);
       } finally {
         setLoading(false);
       }
     },
-    [filters, page]
+    [page, searchQuery]
   );
 
   useEffect(() => {
-    loadFeed(page);
+    loadFeed(page, searchQuery);
   }, [page, loadFeed]);
 
-  const handleSearch = (e) => {
+  const handleSearchSubmit = (e) => {
     e.preventDefault();
     setPage(1);
-    loadFeed(1);
+    loadFeed(1, searchQuery);
   };
 
-  const openDetail = async (txId) => {
+  const filteredItems = useMemo(() => {
+    return items.filter((it) => {
+      const meta = classifyRowMeta(it);
+      if (tabFilter === 'WALLET' && meta.group !== 'WALLET') return false;
+      if (tabFilter === 'BENEFICIARY' && meta.group !== 'BENEFICIARY') return false;
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase();
+        const hay = `${it.reference || ''} ${it.description || ''} ${it.wallet_name || ''} ${it.type || ''}`.toLowerCase();
+        return hay.includes(q);
+      }
+      return true;
+    });
+  }, [items, tabFilter, searchQuery]);
+
+  const allChecked =
+    filteredItems.length > 0 && filteredItems.every((it) => Boolean(selectedIds[it.id]));
+
+  const toggleAll = () => {
+    if (allChecked) {
+      setSelectedIds({});
+    } else {
+      const next = {};
+      filteredItems.forEach((it) => {
+        next[it.id] = true;
+      });
+      setSelectedIds(next);
+    }
+  };
+
+  const openDetail = async (txId, rowItem = null) => {
     setBusy(true);
     setError(null);
     try {
       const res = await transactionsService.get(txId);
-      setDetail(res);
+      setDetail({ ...res, _row: rowItem });
     } catch (err) {
       setError(err);
     } finally {
@@ -101,8 +217,6 @@ export function TransactionsPage({ navigate }) {
         preset: stmtForm.preset,
         from_date: stmtForm.preset === 'custom' ? stmtForm.from_date : undefined,
         to_date: stmtForm.preset === 'custom' ? stmtForm.to_date : undefined,
-        type: filters.type || undefined,
-        status: filters.status || undefined,
       });
       setStmtOpen(false);
       setNotice(`Statement downloaded (${filename}).`);
@@ -113,221 +227,353 @@ export function TransactionsPage({ navigate }) {
     }
   };
 
-  const hasActiveFilters = Boolean(filters.q || filters.type || filters.status || filters.from_date || filters.to_date);
+  const pageNumbers = useMemo(() => {
+    const pages = [];
+    const maxVisible = Math.min(totalPages, 5);
+    for (let i = 1; i <= maxVisible; i += 1) pages.push(i);
+    return pages;
+  }, [totalPages]);
 
   return (
-    <div className="stack-md">
-      <div className="row-between">
+    <div className="ps-page-shell">
+      {/* Page Title, Breadcrumb & Top-Right Export CSV CTA */}
+      <div className="ps-page-top">
         <div>
-          <h1>Transactions & Statements</h1>
-          <p className="muted text-sm">Double-entry ledger audit trail, receipts, reversals, and CSV/PDF statements.</p>
+          <h1 className="ps-page-title">Transactions</h1>
+          <nav className="ps-breadcrumb" aria-label="Breadcrumb">
+            <button type="button" onClick={() => navigate('/dashboard')}>
+              Dashboard
+            </button>
+            <span>/</span>
+            <span>Transactions</span>
+          </nav>
         </div>
-        <button type="button" className="btn btn-primary" onClick={() => setStmtOpen(true)}>
-          Export Statement
+
+        <button
+          type="button"
+          className="ps-hero-btn-primary"
+          onClick={() => setStmtOpen(true)}
+        >
+          <svg width="15" height="15" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <path
+              d="M10 3v9m0-9-3.5 3.5M10 3l3.5 3.5M4 13v2.5A1.5 1.5 0 0 0 5.5 17h9a1.5 1.5 0 0 0 1.5-1.5V13"
+              stroke="currentColor"
+              strokeWidth="1.7"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+          <span>Export Statement CSV</span>
         </button>
       </div>
 
-      <ApiAlert error={error} onRetry={() => loadFeed(page)} onNavigate={navigate} />
+      <ApiAlert error={error} onRetry={() => loadFeed(page, searchQuery)} onNavigate={navigate} />
       {notice && (
         <div className="alert alert-success" role="status">
           <span>{notice}</span>
         </div>
       )}
 
-      <form onSubmit={handleSearch} className="card form-grid">
-        <div>
-          <label htmlFor="tx-search">Search description or wallet</label>
-          <input
-            id="tx-search"
-            value={filters.q}
-            onChange={(e) => setFilters({ ...filters, q: e.target.value })}
-            placeholder="Search..."
-          />
-        </div>
-        <div>
-          <label htmlFor="tx-type">Event Type</label>
-          <select id="tx-type" value={filters.type} onChange={(e) => setFilters({ ...filters, type: e.target.value })}>
-            <option value="">All types</option>
-            <option value="CREDIT_CLASSIFIED_AS_SALARY">Confirmed Salary</option>
-            <option value="UNCLASSIFIED_CREDIT_RECEIVED">Held Unclassified Credit</option>
-            <option value="WALLET_ALLOCATION">Wallet Allocation</option>
-            <option value="PAYOUT_RESERVED">Payout Reserved</option>
-            <option value="PAYOUT_SETTLED">Payout Settled</option>
-            <option value="PAYOUT_REVERSED">Payout Reversed</option>
-            <option value="WALLET_TO_SALARY">Wallet-to-Salary Return</option>
-            <option value="COLLECTION_REFUND">Chargeback / Collection Refund</option>
-          </select>
-        </div>
-        <div>
-          <label htmlFor="tx-status">Status</label>
-          <select id="tx-status" value={filters.status} onChange={(e) => setFilters({ ...filters, status: e.target.value })}>
-            <option value="">All statuses</option>
-            <option value="SUCCESSFUL">Successful</option>
-            <option value="PENDING">Pending</option>
-            <option value="UNCERTAIN">Verifying outcome with bank</option>
-            <option value="HELD_UNCLASSIFIED">Held (Unclassified)</option>
-            <option value="PARTIALLY_REVERSED">Partially Reversed</option>
-            <option value="REVERSED">Reversed</option>
-            <option value="FAILED">Failed</option>
-          </select>
-        </div>
-        <div style={{ display: 'flex', alignItems: 'flex-end', gap: '0.5rem' }}>
-          <button type="submit" className="btn btn-primary">
-            Apply Filters
-          </button>
-          {hasActiveFilters && (
-            <button
-              type="button"
-              className="btn btn-secondary"
-              onClick={() => {
-                setFilters({ q: '', type: '', status: '', from_date: '', to_date: '' });
-                setPage(1);
-              }}
-            >
-              Reset
-            </button>
-          )}
-        </div>
-      </form>
+      {/* Main Ledger Card */}
+      <section className="ps-panel" aria-label="Transaction and Splits History">
+        <div className="ps-panel-head" style={{ flexWrap: 'wrap', gap: '12px' }}>
+          <h2 className="ps-panel-title" style={{ margin: 0, fontSize: '1.05rem' }}>
+            Transaction &amp; Splits History
+          </h2>
 
-      {loading ? (
-        <LoadingBlock label="Loading transaction feed..." />
-      ) : items.length === 0 ? (
-        <EmptyState
-          title={hasActiveFilters ? 'No transactions matching filters' : 'No transactions recorded yet'}
-          description={
-            hasActiveFilters
-              ? 'Try clearing your search or status filter.'
-              : 'Salary credits, wallet allocations, and beneficiary payouts will appear here.'
-          }
-          actionLabel={hasActiveFilters ? 'Clear Filters' : undefined}
-          onAction={
-            hasActiveFilters
-              ? () => {
-                  setFilters({ q: '', type: '', status: '', from_date: '', to_date: '' });
-                  setPage(1);
-                }
-              : undefined
-          }
-        />
-      ) : (
-        <>
-          <div className="card desktop-table-wrap">
-            <table className="data-table">
+          <div className="ps-activity-tools">
+            <form onSubmit={handleSearchSubmit} className="ps-search-box" style={{ width: 210 }}>
+              <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <circle cx="9" cy="9" r="5.5" stroke="currentColor" strokeWidth="1.7" />
+                <path d="m13.5 13.5 3.5 3.5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+              </svg>
+              <input
+                type="search"
+                placeholder="Search"
+                style={{ width: '100%' }}
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+            </form>
+
+            <div className="ps-filter-pills" role="tablist" aria-label="Filter transactions">
+              {[
+                ['ALL', 'All'],
+                ['WALLET', 'Wallet'],
+                ['BENEFICIARY', 'Beneficiary'],
+              ].map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={tabFilter === id}
+                  className={`ps-filter-pill${tabFilter === id ? ' active' : ''}`}
+                  onClick={() => setTabFilter(id)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {loading ? (
+          <LoadingBlock label="Loading transaction feed..." />
+        ) : filteredItems.length === 0 ? (
+          <EmptyState
+            title="No transactions found"
+            description={
+              searchQuery || tabFilter !== 'ALL'
+                ? 'Try clearing your search or switching back to All transactions.'
+                : 'Salary credits, wallet allocations, and beneficiary payouts will appear here.'
+            }
+            actionLabel={searchQuery || tabFilter !== 'ALL' ? 'Reset Filters' : undefined}
+            onAction={
+              searchQuery || tabFilter !== 'ALL'
+                ? () => {
+                    setSearchQuery('');
+                    setTabFilter('ALL');
+                  }
+                : undefined
+            }
+          />
+        ) : (
+          <div className="desktop-table-wrap">
+            <table className="ps-figma-table">
               <thead>
                 <tr>
+                  <th style={{ width: 36 }}>
+                    <input
+                      type="checkbox"
+                      aria-label="Select all transactions"
+                      checked={allChecked}
+                      onChange={toggleAll}
+                    />
+                  </th>
+                  <th>Reference</th>
+                  <th>Destination</th>
+                  <th>Category</th>
                   <th>Date</th>
-                  <th>Type / Description</th>
-                  <th>Wallet</th>
-                  <th>Amount</th>
                   <th>Status</th>
-                  <th>Actions</th>
+                  <th>Amount</th>
+                  <th style={{ width: 32 }} />
                 </tr>
               </thead>
               <tbody>
-                {items.map((it) => (
-                  <tr key={it.id}>
-                    <td>{formatUtcDateTime(it.created_at)}</td>
-                    <td>
-                      <div><strong>{it.type}</strong></div>
-                      <div className="text-xs muted">{it.description}</div>
-                    </td>
-                    <td>{it.wallet_name || '—'}</td>
-                    <td className="mono">
-                      {it.direction === 'DEBIT' ? '-' : '+'}
-                      {formatNairaFromKobo(it.amount_kobo)}
-                    </td>
-                    <td><StatusBadge status={it.status} /></td>
-                    <td>
-                      <div className="btn-row">
-                        <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => openDetail(it.id)}>
-                          Details
+                {filteredItems.map((it) => {
+                  const meta = classifyRowMeta(it);
+                  const st = mapStatusLabel(it.status);
+                  const refText = it.reference || `PAY-${String(it.id).slice(0, 8).toUpperCase()}`;
+                  const destText = it.description || it.wallet_name || it.type;
+                  return (
+                    <tr
+                      key={it.id}
+                      style={{ cursor: 'pointer' }}
+                      onClick={() => openDetail(it.id, it)}
+                    >
+                      <td onClick={(e) => e.stopPropagation()}>
+                        <input
+                          type="checkbox"
+                          aria-label={`Select ${refText}`}
+                          checked={Boolean(selectedIds[it.id])}
+                          onChange={(e) =>
+                            setSelectedIds((prev) => ({ ...prev, [it.id]: e.target.checked }))
+                          }
+                        />
+                      </td>
+                      <td className="mono" style={{ fontSize: '0.8rem', color: '#111827' }}>
+                        {refText}
+                      </td>
+                      <td>
+                        <div className="ps-row-dest">
+                          <span className={`ps-tx-badge-icon ${meta.variant}`} aria-hidden="true">
+                            <svg width="14" height="14" viewBox="0 0 20 20" fill="none">
+                              <circle cx="10" cy="10" r="6" stroke="currentColor" strokeWidth="1.7" />
+                              <path d="M10 7v6M7 10h6" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+                            </svg>
+                          </span>
+                          <span style={{ color: '#111827', fontWeight: 500 }}>{destText}</span>
+                        </div>
+                      </td>
+                      <td>
+                        <span className="ps-cat-badge">{meta.category}</span>
+                      </td>
+                      <td className="muted">{formatFigmaTxDate(it.created_at)}</td>
+                      <td>
+                        <span className={`ps-status-pill ${st.tone}`}>{st.label}</span>
+                      </td>
+                      <td>
+                        <strong className={meta.amountClass}>
+                          {meta.prefix}
+                          {formatNairaFromKobo(it.amount_kobo)}
+                        </strong>
+                      </td>
+                      <td style={{ textAlign: 'right' }}>
+                        <button
+                          type="button"
+                          className="ps-row-arrow"
+                          aria-label="Open transaction details"
+                          disabled={busy}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openDetail(it.id, it);
+                          }}
+                        >
+                          &rsaquo;
                         </button>
-                        <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => openReceipt(it.id)}>
-                          Receipt
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
+        )}
 
-          <div className="mobile-list">
-            {items.map((it) => (
-              <div key={it.id} className="card stack-xs">
-                <div className="row-between">
-                  <strong>{it.type}</strong>
-                  <StatusBadge status={it.status} />
-                </div>
-                <div className="mono">
-                  {it.direction === 'DEBIT' ? '-' : '+'}
-                  {formatNairaFromKobo(it.amount_kobo)}
-                </div>
-                <div className="text-xs muted">{it.description} • {formatUtcDateTime(it.created_at)}</div>
-                <div className="btn-row">
-                  <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => openDetail(it.id)}>
-                    Details
-                  </button>
-                  <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => openReceipt(it.id)}>
-                    Receipt
-                  </button>
-                </div>
-              </div>
+        {/* Footer with Count & Numbered Pagination */}
+        <div className="ps-table-footer" style={{ flexWrap: 'wrap', gap: '12px' }}>
+          <span className="muted text-xs">
+            Showing {filteredItems.length} of {totalItems.toLocaleString()} activity entries
+          </span>
+
+          <div className="ps-pagination" role="navigation" aria-label="Pagination">
+            <button
+              type="button"
+              className="ps-page-btn"
+              disabled={page <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              aria-label="Previous page"
+            >
+              &lsaquo;
+            </button>
+            {pageNumbers.map((num) => (
+              <button
+                key={num}
+                type="button"
+                className={`ps-page-btn${page === num ? ' active' : ''}`}
+                onClick={() => setPage(num)}
+              >
+                {num}
+              </button>
             ))}
+            {totalPages > 5 && (
+              <>
+                <span className="muted text-xs" style={{ padding: '0 4px' }}>
+                  ...
+                </span>
+                <button
+                  type="button"
+                  className={`ps-page-btn${page === totalPages ? ' active' : ''}`}
+                  onClick={() => setPage(totalPages)}
+                >
+                  {totalPages}
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              className="ps-page-btn"
+              disabled={page >= totalPages}
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              aria-label="Next page"
+            >
+              &rsaquo;
+            </button>
           </div>
+        </div>
+      </section>
 
-          <div className="row-between">
-            <span className="muted text-sm">Page {page} of {totalPages}</span>
-            <div className="btn-row">
-              <button type="button" className="btn btn-secondary btn-sm" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
-                Previous
-              </button>
-              <button type="button" className="btn btn-secondary btn-sm" disabled={page >= totalPages} onClick={() => setPage((p) => p + 1)}>
-                Next
-              </button>
-            </div>
-          </div>
-        </>
-      )}
+      {/* Figma Transaction Details Drawer / Modal */}
+      {detail && (() => {
+        const st = mapStatusLabel(detail.status);
+        const rowMeta = detail._row ? classifyRowMeta(detail._row) : null;
+        const destType =
+          rowMeta?.variant === 'beneficiary'
+            ? 'Beneficiary'
+            : rowMeta?.variant === 'salary'
+              ? 'Salary Clearing'
+              : 'Wallet';
+        const amountLabel =
+          rowMeta?.variant === 'salary' ? 'Total Received Amount' : 'Total Disbursed Amount';
+        const recipientName =
+          detail.destination ||
+          detail._row?.wallet_name ||
+          detail._row?.description ||
+          'Emergency Buffer';
+        const timestampText = formatReceiptTimestamp(
+          detail.created_at || detail.settled_at || detail._row?.created_at
+        );
+        const refCode =
+          detail.reference ||
+          detail._row?.reference ||
+          `PAY-${String(detail.id).slice(0, 8).toUpperCase()}`;
 
-      <Modal open={Boolean(detail)} title="Transaction Detail" onClose={() => setDetail(null)}>
-        {detail && (
-          <div className="stack-md">
-            {detail.status === 'UNCERTAIN' && <UncertainTransferNotice amountKobo={detail.amount_kobo} />}
-            <div className="stack-xs text-sm">
-              <div className="row-between">
-                <span className="muted">Status</span>
-                <StatusBadge status={detail.status} />
+        return (
+          <div
+            className="ps-tx-drawer-backdrop"
+            role="presentation"
+            onClick={() => setDetail(null)}
+          >
+            <div
+              className="ps-tx-drawer-card fade-in"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="tx-details-title"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="ps-tx-drawer-head">
+                <h2 id="tx-details-title">Transaction Details</h2>
+                <button
+                  type="button"
+                  className="ps-tx-drawer-close"
+                  aria-label="Close transaction details"
+                  onClick={() => setDetail(null)}
+                >
+                  &times;
+                </button>
               </div>
-              <div className="row-between">
-                <span className="muted">Amount</span>
-                <strong className="mono">{formatNairaFromKobo(detail.amount_kobo)}</strong>
+
+              {detail.status === 'UNCERTAIN' && (
+                <div style={{ marginBottom: '12px' }}>
+                  <UncertainTransferNotice amountKobo={detail.amount_kobo} />
+                </div>
+              )}
+
+              {/* Top Amount & Status Card */}
+              <div className="ps-tx-amount-box">
+                <div className="ps-tx-amount-label">{amountLabel}</div>
+                <div className="ps-tx-amount-value">{formatNairaFromKobo(detail.amount_kobo)}</div>
+                <span className={`ps-status-pill ${st.tone}`}>{st.label}</span>
               </div>
-              <div className="row-between">
-                <span className="muted">Fee</span>
-                <span className="mono">{formatNairaFromKobo(detail.fee_kobo || '0')}</span>
+
+              {/* Metadata Breakdown Card */}
+              <div className="ps-tx-meta-box">
+                <div className="ps-tx-meta-row">
+                  <span className="ps-tx-meta-key">Recipient / Destination</span>
+                  <strong className="ps-tx-meta-val">{recipientName}</strong>
+                </div>
+                <div className="ps-tx-meta-row">
+                  <span className="ps-tx-meta-key">Destination Type</span>
+                  <strong className="ps-tx-meta-val">{destType}</strong>
+                </div>
+                <div className="ps-tx-meta-row">
+                  <span className="ps-tx-meta-key">Timestamp</span>
+                  <span className="ps-tx-meta-val">{timestampText}</span>
+                </div>
+                <div className="ps-tx-meta-row">
+                  <span className="ps-tx-meta-key">Settlement Reference</span>
+                  <span className="ps-tx-meta-val">Ref: {refCode}</span>
+                </div>
               </div>
-              <div className="row-between">
-                <span className="muted">Reference</span>
-                <span className="mono">{detail.reference}</span>
-              </div>
-              <div className="row-between">
-                <span className="muted">Source</span>
-                <span>{detail.source}</span>
-              </div>
-              <div className="row-between">
-                <span className="muted">Destination</span>
-                <span>{detail.destination}</span>
-              </div>
+
               {detail.failure_reason && (
-                <div className="alert alert-danger">
+                <div className="alert alert-danger" style={{ marginTop: '12px' }}>
                   <span className="text-sm">Reason: {detail.failure_reason}</span>
                 </div>
               )}
+
               {detail.reversal_events?.length > 0 && (
-                <div className="alert alert-warning">
+                <div className="alert alert-warning" style={{ marginTop: '12px' }}>
                   <div className="stack-xs">
                     <strong>Reversal History</strong>
                     <p className="text-xs">
@@ -341,11 +587,37 @@ export function TransactionsPage({ navigate }) {
                   </div>
                 </div>
               )}
+
+              {/* Bottom-Right Export Action */}
+              <div className="ps-tx-drawer-foot">
+                <button
+                  type="button"
+                  className="ps-tx-export-btn"
+                  disabled={busy}
+                  onClick={() => {
+                    const id = detail.id;
+                    setDetail(null);
+                    openReceipt(id);
+                  }}
+                >
+                  <svg width="15" height="15" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                    <path
+                      d="M10 3v9m0-9-3.5 3.5M10 3l3.5 3.5M4 13v2.5A1.5 1.5 0 0 0 5.5 17h9a1.5 1.5 0 0 0 1.5-1.5V13"
+                      stroke="currentColor"
+                      strokeWidth="1.7"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                  <span>Export</span>
+                </button>
+              </div>
             </div>
           </div>
-        )}
-      </Modal>
+        );
+      })()}
 
+      {/* Official Receipt Modal */}
       <Modal open={Boolean(receipt)} title="Official PaySplit Receipt" onClose={() => setReceipt(null)}>
         {receipt && (
           <div className="stack-md">
@@ -374,7 +646,8 @@ export function TransactionsPage({ navigate }) {
         )}
       </Modal>
 
-      <Modal open={stmtOpen} title="Export Account Statement" onClose={() => setStmtOpen(false)}>
+      {/* Export Statement CSV / PDF Modal */}
+      <Modal open={stmtOpen} title="Export Statement" onClose={() => setStmtOpen(false)}>
         <form onSubmit={handleExport} className="stack-md">
           <div>
             <label htmlFor="stmt-format">Format</label>
@@ -383,8 +656,8 @@ export function TransactionsPage({ navigate }) {
               value={stmtForm.format}
               onChange={(e) => setStmtForm({ ...stmtForm, format: e.target.value })}
             >
-              <option value="pdf">PDF Statement (`fpdf2`)</option>
-              <option value="csv">Formula-Safe CSV</option>
+              <option value="csv">Formula-Safe CSV (.csv)</option>
+              <option value="pdf">Official PDF Statement (.pdf)</option>
             </select>
           </div>
           <div>

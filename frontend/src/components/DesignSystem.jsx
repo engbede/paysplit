@@ -10,19 +10,39 @@ import {
   percentInputToBps,
 } from '../utils/kobo';
 
+export function PaySplitMark({ size = 28, onDark = false, variant = 'dark' }) {
+  const isBlue = variant === 'blue';
+  const bodyFill = isBlue ? '#2B9AF3' : onDark ? '#FFFFFF' : '#0B0F19';
+  const cutStroke = isBlue ? '#FFFFFF' : onDark ? '#0B0F19' : '#FFFFFF';
+  return (
+    <svg width={size} height={size} viewBox="0 0 36 36" fill="none" aria-hidden="true">
+      {/* Protruding diagonal split bar tips at bottom-left and top-right */}
+      <path d="M5.5 30.5 30.5 5.5" stroke={bodyFill} strokeWidth="3.2" strokeLinecap="round" />
+      {/* Solid octagon body */}
+      <path
+        d="M12.6 4.5h10.8L31.5 12.6v10.8L23.4 31.5H12.6L4.5 23.4V12.6L12.6 4.5Z"
+        fill={bodyFill}
+      />
+      {/* Crisp white interior diagonal split line */}
+      <path d="M8.8 27.2 27.2 8.8" stroke={cutStroke} strokeWidth="2.6" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 export function PaySplitLogo({ onDark = false }) {
   return (
-    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.55rem', fontWeight: 600, fontSize: '1.125rem', letterSpacing: '-0.02em', color: onDark ? '#FFFFFF' : 'var(--blue-850)' }}>
-      <svg width="26" height="26" viewBox="0 0 28 28" fill="none" aria-hidden="true">
-        <defs>
-          <linearGradient id="ps-orb" x1="4" y1="4" x2="24" y2="24" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#5CB9F7" />
-            <stop offset="100%" stopColor="#1F6493" />
-          </linearGradient>
-        </defs>
-        <circle cx="14" cy="14" r="11" fill="url(#ps-orb)" />
-        <path d="M6.5 21.5 21.5 6.5" stroke={onDark ? '#050709' : '#FFFFFF'} strokeWidth="2.4" strokeLinecap="round" />
-      </svg>
+    <span
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: '0.55rem',
+        fontWeight: 700,
+        fontSize: '1.125rem',
+        letterSpacing: '-0.02em',
+        color: onDark ? '#FFFFFF' : '#0B0F19',
+      }}
+    >
+      <PaySplitMark size={28} onDark={onDark} variant="blue" />
       <span>Paysplit</span>
     </span>
   );
@@ -521,12 +541,12 @@ export function SetupChecklistWizard({
         name: ruleName.trim(),
         target_type: ruleTargetType,
         destination_id: ruleDestinationId,
-        allocation_type: ruleAllocationType,
+        allocation_type: ruleAllocationType === 'FIXED' ? 'FIXED_AMOUNT' : ruleAllocationType,
         priority: Number(rulePriority) || 1,
       };
       try {
         if (ruleAllocationType === 'FIXED') {
-          payload.fixed_amount_kobo = nairaInputToKoboString(ruleValue.replace(/[₦\s]/g, ''));
+          payload.fixed_amount_kobo = nairaInputToKoboString(ruleValue.replace(/[₦,\s]/g, ''));
           if (BigInt(payload.fixed_amount_kobo) <= 0n) {
             setStepError({ message: 'Fixed allocation amount must be greater than ₦0.' });
             return;
@@ -1069,6 +1089,206 @@ export function SetupChecklistWizard({
       }}
     >
       {wizardContent}
+    </div>
+  );
+}
+
+
+export function CreateNewWalletModal({
+  open,
+  editMode = false,
+  initialValues = null,
+  busy = false,
+  onClose,
+  onSubmitWallet,
+}) {
+  const [name, setName] = useState('');
+  const [category, setCategory] = useState('Emergency');
+  const [target, setTarget] = useState('');
+  const [noTarget, setNoTarget] = useState(false);
+  const [accentColor, setAccentColor] = useState('green');
+  const [localError, setLocalError] = useState('');
+
+  useEffect(() => {
+    if (!open) return;
+    setLocalError('');
+    if (initialValues) {
+      setName(initialValues.name || '');
+      setCategory(initialValues.category || 'Emergency');
+      setTarget(initialValues.target_naira || '');
+      setNoTarget(Boolean(initialValues.no_target));
+      setAccentColor(initialValues.accent_color || 'green');
+    } else {
+      setName('');
+      setCategory('Emergency');
+      setTarget('');
+      setNoTarget(false);
+      setAccentColor('green');
+    }
+  }, [open, initialValues]);
+
+  if (!open) return null;
+
+  const activeHex =
+    WALLET_ACCENT_OPTIONS.find((opt) => opt.id === accentColor)?.hex || '#22C55E';
+
+  const triggerSubmit = async (goToRules = false) => {
+    setLocalError('');
+    if (!name.trim()) {
+      setLocalError('Please enter a wallet name.');
+      return;
+    }
+    let targetKobo = undefined;
+    if (!noTarget && target.trim()) {
+      try {
+        targetKobo = nairaInputToKoboString(target.replace(/[₦,\s]/g, ''));
+      } catch (err) {
+        setLocalError(err.message || 'Enter a valid target amount.');
+        return;
+      }
+    }
+    await onSubmitWallet(
+      {
+        name: name.trim(),
+        category: category || 'Emergency',
+        target_amount_kobo: targetKobo,
+        accent_color: accentColor,
+      },
+      { goToRules }
+    );
+  };
+
+  return (
+    <div
+      className="ps-create-wallet-backdrop"
+      role="presentation"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && onClose) onClose();
+      }}
+    >
+      <div
+        className="ps-create-wallet-card fade-in"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="create-wallet-modal-title"
+      >
+        <div className="ps-create-wallet-wave" aria-hidden="true" />
+        <button
+          type="button"
+          className="ps-create-wallet-close"
+          aria-label="Close modal"
+          onClick={onClose}
+        >
+          &times;
+        </button>
+
+        <h2 id="create-wallet-modal-title" className="ps-create-wallet-title">
+          {editMode ? 'Edit Wallet' : 'Create New Wallet'}
+        </h2>
+
+        {localError && (
+          <div className="alert alert-danger" style={{ marginBottom: '12px' }}>
+            <span className="text-xs">{localError}</span>
+          </div>
+        )}
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            triggerSubmit(false);
+          }}
+        >
+          <div className="ps-create-wallet-grid">
+            <div className="kyc-field">
+              <label htmlFor="cw-name">Wallet Name *</label>
+              <input
+                id="cw-name"
+                required
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="e.g Children school fees"
+              />
+            </div>
+
+            <div className="kyc-field">
+              <label htmlFor="cw-cat">Select Category</label>
+              <select
+                id="cw-cat"
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+              >
+                {WALLET_CATEGORY_OPTIONS.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="kyc-field">
+              <label htmlFor="cw-target">Budget Target Amount (₦)</label>
+              <input
+                id="cw-target"
+                type="text"
+                inputMode="decimal"
+                disabled={noTarget}
+                value={noTarget ? '' : target}
+                onChange={(e) => setTarget(e.target.value)}
+                placeholder="e.g ₦1,500,000"
+              />
+              <label className="setup-checkbox-row" htmlFor="cw-no-target">
+                <input
+                  id="cw-no-target"
+                  type="checkbox"
+                  checked={noTarget}
+                  onChange={(e) => setNoTarget(e.target.checked)}
+                />
+                <span>No Targeted Amount</span>
+              </label>
+            </div>
+
+            <div className="kyc-field">
+              <label htmlFor="cw-color">Accent Color</label>
+              <div className="setup-color-select-wrap">
+                <span
+                  className="setup-color-swatch"
+                  style={{ backgroundColor: activeHex }}
+                  aria-hidden="true"
+                />
+                <select
+                  id="cw-color"
+                  value={accentColor}
+                  onChange={(e) => setAccentColor(e.target.value)}
+                >
+                  {WALLET_ACCENT_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div className="ps-create-wallet-actions">
+            <button
+              type="submit"
+              className="ps-cw-btn-save"
+              disabled={busy}
+            >
+              {busy ? 'Saving...' : 'Save'}
+            </button>
+            <button
+              type="button"
+              className="ps-cw-btn-rule"
+              disabled={busy}
+              onClick={() => triggerSubmit(true)}
+            >
+              {busy ? 'Saving...' : 'Create Rule'}
+            </button>
+          </div>
+        </form>
+      </div>
     </div>
   );
 }

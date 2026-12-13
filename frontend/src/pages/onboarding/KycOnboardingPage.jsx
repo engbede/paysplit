@@ -119,8 +119,6 @@ export function KycOnboardingPage({ navigate }) {
   const challengeBoxRefs = useRef([]);
 
   // Step 3: Biometrics liveness (Facia)
-  const [livenessSelfieRef, setLivenessSelfieRef] = useState('');
-  const [showRefField, setShowRefField] = useState(false);
   const [showApprovedModal, setShowApprovedModal] = useState(false);
   const [cameraActive, setCameraActive] = useState(false);
   const [capturedImageUrl, setCapturedImageUrl] = useState('');
@@ -128,7 +126,6 @@ export function KycOnboardingPage({ navigate }) {
   const bgVideoRef = useRef(null);
   const videoRef = useRef(null);
   const streamRef = useRef(null);
-  const photoInputRef = useRef(null);
 
   const stopCameraStream = useCallback(() => {
     if (streamRef.current) {
@@ -173,7 +170,7 @@ export function KycOnboardingPage({ navigate }) {
     setCameraError('');
     setCapturedImageUrl('');
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-      setCameraError('Camera API unavailable in this browser. Use Complete Facia Liveness Check below.');
+      setCameraError('Camera API unavailable in this browser. Please use a browser that supports webcam access.');
       return;
     }
     try {
@@ -185,8 +182,8 @@ export function KycOnboardingPage({ navigate }) {
     } catch (err) {
       setCameraError(
         err?.message
-          ? `Camera unavailable (${err.message}). You can complete verification using the fallback button below.`
-          : 'Camera permission declined. You can complete verification using the fallback button below.'
+          ? `Camera unavailable (${err.message}). Please grant camera access and retry.`
+          : 'Camera permission declined. Please grant camera access and retry.'
       );
     }
   };
@@ -213,21 +210,6 @@ export function KycOnboardingPage({ navigate }) {
     setCapturedImageUrl(dataUrl);
     setCameraError('');
     stopCameraStream();
-  };
-
-  const handleUploadPortraitPhoto = (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string' && reader.result) {
-        setCapturedImageUrl(reader.result);
-        setCameraError('');
-        stopCameraStream();
-      }
-    };
-    reader.readAsDataURL(file);
-    e.target.value = '';
   };
 
   const handleRetakeShot = async () => {
@@ -389,7 +371,7 @@ export function KycOnboardingPage({ navigate }) {
           mode: 'facia_liveness_session',
           liveness_confirmed: true,
           camera_captured: hasCapturedSelfie,
-          session_reference: livenessSelfieRef.trim() || `facia-${Date.now()}`,
+          session_reference: `facia-${Date.now()}`,
         },
       });
       stopCameraStream();
@@ -851,39 +833,9 @@ export function KycOnboardingPage({ navigate }) {
                     {capturedImageUrl ? 'Selfie captured cleanly inside oval' : 'Position your face inside the oval'}
                   </p>
 
-                  <div style={{ display: 'flex', justifyContent: 'center', marginTop: '-0.25rem' }}>
-                    <input
-                      ref={photoInputRef}
-                      type="file"
-                      accept="image/*"
-                      capture="user"
-                      hidden
-                      onChange={handleUploadPortraitPhoto}
-                    />
-                    <button
-                      type="button"
-                      className="auth-inline-blue-link"
-                      onClick={() => photoInputRef.current?.click()}
-                    >
-                      Upload Portrait Photo
-                    </button>
-                  </div>
-
                   {cameraError && (
                     <div className="alert alert-warning" role="status">
                       <span>{cameraError}</span>
-                    </div>
-                  )}
-
-                  {showRefField && (
-                    <div className="kyc-field">
-                      <label htmlFor="kyc-liveness-ref">Facia Liveness Session Reference</label>
-                      <input
-                        id="kyc-liveness-ref"
-                        value={livenessSelfieRef}
-                        onChange={(e) => setLivenessSelfieRef(e.target.value)}
-                        placeholder="Optional Facia liveness session token"
-                      />
                     </div>
                   )}
 
@@ -924,17 +876,6 @@ export function KycOnboardingPage({ navigate }) {
                     </button>
                   )}
 
-                  {!showRefField && (
-                    <p className="kyc-liveness-ref-toggle-wrap">
-                      <button
-                        type="button"
-                        className="auth-otp-resend-link"
-                        onClick={() => setShowRefField(true)}
-                      >
-                        Enter Facia session reference manually
-                      </button>
-                    </p>
-                  )}
                 </form>
               )}
 

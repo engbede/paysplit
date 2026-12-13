@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowRightIcon, PaySplitLogo, UiButton } from '../../components/DesignSystem';
+import { ArrowRightIcon, PaySplitLogo, PaySplitMark, UiButton } from '../../components/DesignSystem';
 import { ApiAlert, SessionExpiredBanner } from '../../components/States';
 import { useAuth } from '../../context/AuthContext';
 import { adminService } from '../../services/adminService';
@@ -34,21 +34,15 @@ function CloseModalIcon() {
 }
 
 function PaySplitDarkMark() {
-  return (
-    <svg width="34" height="34" viewBox="0 0 36 36" fill="none" aria-hidden="true">
-      <path
-        d="M12.2 3h11.6L33 12.2v11.6L23.8 33H12.2L3 23.8V12.2L12.2 3Z"
-        fill="#0B0F19"
-      />
-      <path d="M9.5 26.5 26.5 9.5" stroke="#FFFFFF" strokeWidth="2.6" strokeLinecap="round" />
-    </svg>
-  );
+  return <PaySplitMark size={38} />;
 }
 
 export function LoginModalContent({ navigate, onSuccess }) {
   const { loginCustomer, sessionExpiredReason, clearExpiredBanner } = useAuth();
-  const justVerified =
-    typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('verified') === '1';
+  const searchParams =
+    typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+  const justVerified = searchParams?.get('verified') === '1';
+  const verifiedChannel = searchParams?.get('channel') || 'email';
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -61,14 +55,16 @@ export function LoginModalContent({ navigate, onSuccess }) {
     setError(null);
     setLoading(true);
     try {
-      const me = await loginCustomer({ email: email.trim(), password });
+      const idClean = email.trim();
+      const me = await loginCustomer({ identifier: idClean, email: idClean, password });
       if (onSuccess) {
         onSuccess(me);
       } else {
+        const contactTarget = me.email || me.phone || idClean;
         navigate(
           me.email_verified
             ? '/dashboard'
-            : `/verify-email?email=${encodeURIComponent(me.email || email.trim())}`
+            : `/verify-email?email=${encodeURIComponent(contactTarget)}`
         );
       }
     } catch (err) {
@@ -83,22 +79,26 @@ export function LoginModalContent({ navigate, onSuccess }) {
       <SessionExpiredBanner message={sessionExpiredReason} onDismiss={clearExpiredBanner} />
       {justVerified && (
         <div className="alert alert-success" role="status">
-          <span>Email verified! Please sign in to continue.</span>
+          <span>
+            {verifiedChannel === 'phone'
+              ? 'Phone number verified! Please sign in to continue.'
+              : 'Email verified! Please sign in to continue.'}
+          </span>
         </div>
       )}
       <ApiAlert error={error} />
 
       <form onSubmit={handleSubmit} className="auth-modal-form">
         <div className="auth-modal-field">
-          <label htmlFor="login-email">Email</label>
+          <label htmlFor="login-email">Email or phone number</label>
           <input
             id="login-email"
-            type="email"
-            autoComplete="email"
+            type="text"
+            autoComplete="username"
             required
             value={email}
             onChange={(e) => setEmail(e.target.value)}
-            placeholder="Enter your email"
+            placeholder="Enter your email/phone number"
           />
         </div>
 
@@ -201,9 +201,15 @@ export function SignupModalContent({ onRegistered, onSwitchLogin }) {
     }
     setLoading(true);
     try {
-      const emailClean = form.email.trim();
-      await authService.register({ ...form, email: emailClean });
-      onRegistered(emailClean, form.first_name.trim());
+      const contactClean = form.email.trim();
+      const regRes = await authService.register({
+        first_name: form.first_name.trim(),
+        last_name: form.last_name.trim(),
+        identifier: contactClean,
+        password: form.password,
+        confirm_password: form.confirm_password,
+      });
+      onRegistered(regRes?.identifier || contactClean, form.first_name.trim(), regRes);
     } catch (err) {
       setError(err);
     } finally {
@@ -240,13 +246,13 @@ export function SignupModalContent({ onRegistered, onSwitchLogin }) {
         </div>
 
         <div className="auth-modal-field">
-          <label htmlFor="reg-email">Email</label>
+          <label htmlFor="reg-email">Email or phone number</label>
           <input
             id="reg-email"
-            type="email"
-            autoComplete="email"
+            type="text"
+            autoComplete="username"
             required
-            placeholder="Enter your email"
+            placeholder="Enter your email/phone number"
             value={form.email}
             onChange={(e) => setForm({ ...form, email: e.target.value })}
           />
@@ -261,7 +267,7 @@ export function SignupModalContent({ onRegistered, onSwitchLogin }) {
               autoComplete="new-password"
               minLength={8}
               required
-              placeholder="Min 8 chars (A-Z, a-z, 0-9, symbol)"
+              placeholder="e.g. PaySplit@2026 (8+ chars, A-Z, a-z, 0-9, symbol)"
               value={form.password}
               onChange={(e) => setForm({ ...form, password: e.target.value })}
             />
@@ -340,6 +346,7 @@ export function SignupModalContent({ onRegistered, onSwitchLogin }) {
 export function EmailOtpModalContent({
   initialEmail = '',
   initialCooldown = 0,
+  initialSandboxOtp = '',
   onVerified,
   onEmailChange,
 }) {
@@ -350,6 +357,7 @@ export function EmailOtpModalContent({
   const [digits, setDigits] = useState(['', '', '', '', '', '']);
   const [targetEmail, setTargetEmail] = useState(resolvedInitialEmail);
   const [cooldown, setCooldown] = useState(initialCooldown);
+  const [sandboxOtp, setSandboxOtp] = useState(initialSandboxOtp);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState(null);
@@ -374,13 +382,13 @@ export function EmailOtpModalContent({
   const submitOtp = useCallback(
     async (otpCode) => {
       if (submittingRef.current) return;
-      const emailClean = targetEmail.trim().toLowerCase();
-      if (!emailClean) {
-        setError({ message: 'Please enter the email address you registered with.' });
+      const contactClean = targetEmail.trim();
+      if (!contactClean) {
+        setError({ message: 'Please enter the email or phone number you registered with.' });
         return;
       }
       if (!/^\d{6}$/.test(otpCode)) {
-        setError({ message: 'Enter all 6 numeric digits from your verification email.' });
+        setError({ message: 'Enter all 6 numeric digits from your verification message.' });
         return;
       }
       submittingRef.current = true;
@@ -388,8 +396,8 @@ export function EmailOtpModalContent({
       setMessage('');
       setLoading(true);
       try {
-        await authService.verifyEmail({ email: emailClean, otp: otpCode });
-        setMessage('Email verified! Redirecting to login...');
+        await authService.verifyEmail({ email: contactClean, otp: otpCode });
+        setMessage('Account verified! Redirecting to login...');
         if (user) {
           try {
             await loadUser();
@@ -458,8 +466,9 @@ export function EmailOtpModalContent({
     setError(null);
     setLoading(true);
     try {
-      await authService.resendVerification(emailClean);
+      const resendRes = await authService.resendVerification(emailClean);
       setCooldown(60);
+      if (resendRes?.sandbox_otp) setSandboxOtp(resendRes.sandbox_otp);
       setMessage(`A fresh 6-digit verification code was sent to ${emailClean}.`);
     } catch (err) {
       setError(err);
@@ -471,6 +480,11 @@ export function EmailOtpModalContent({
   return (
     <div className="auth-modal-form-wrap">
       <ApiAlert error={error} />
+      {sandboxOtp && (
+        <div className="alert alert-success" role="status">
+          <span>Sandbox SMS OTP code: <strong>{sandboxOtp}</strong></span>
+        </div>
+      )}
       {message && (
         <div className="alert alert-success" role="status">
           <span>{message}</span>
@@ -480,12 +494,12 @@ export function EmailOtpModalContent({
       <form onSubmit={handleVerify} className="auth-modal-form">
         {!resolvedInitialEmail && (
           <div className="auth-modal-field">
-            <label htmlFor="verify-email-input">Email</label>
+            <label htmlFor="verify-email-input">Email or phone number</label>
             <input
               id="verify-email-input"
-              type="email"
+              type="text"
               required
-              placeholder="Enter your email"
+              placeholder="Enter your email/phone number"
               value={targetEmail}
               onChange={(e) => {
                 setTargetEmail(e.target.value);
@@ -533,7 +547,7 @@ export function EmailOtpModalContent({
           className="auth-confirm-btn auth-confirm-btn-inline"
           disabled={loading}
         >
-          <span>{loading ? 'Verifying...' : 'Verify Email'}</span>
+          <span>{loading ? 'Verifying...' : 'Verify Account'}</span>
           {!loading && <ArrowRightIcon />}
         </button>
       </form>
@@ -683,12 +697,20 @@ export function LoginPage({ navigate }) {
 export function RegisterPage({ navigate }) {
   const [step, setStep] = useState('signup'); // 'signup' | 'otp'
   const [email, setEmail] = useState('');
+  const [regChannel, setRegChannel] = useState('email');
+  const [sandboxOtp, setSandboxOtp] = useState('');
 
-  const title = step === 'signup' ? 'Create an account' : 'Please check your email';
+  const isPhone = regChannel === 'phone';
+  const title =
+    step === 'signup'
+      ? 'Create an account'
+      : isPhone
+        ? 'Please check your phone'
+        : 'Please check your email';
   const subtitle =
     step === 'signup'
-      ? 'Enter your details to create your account'
-      : `We sent a 6-digit verification code to ${email || 'your email'}`;
+      ? 'Enter your email or phone number to create account'
+      : `We sent a 6-digit verification code to ${email || (isPhone ? 'your phone' : 'your email')}`;
 
   return (
     <AuthModalShell
@@ -699,8 +721,10 @@ export function RegisterPage({ navigate }) {
     >
       {step === 'signup' ? (
         <SignupModalContent
-          onRegistered={(regEmail) => {
-            setEmail(regEmail);
+          onRegistered={(regIdentifier, _firstName, regRes) => {
+            setEmail(regIdentifier);
+            setRegChannel(regRes?.channel || (regIdentifier.includes('@') ? 'email' : 'phone'));
+            setSandboxOtp(regRes?.sandbox_otp || '');
             setStep('otp');
           }}
           onSwitchLogin={() => navigate('/login')}
@@ -709,7 +733,8 @@ export function RegisterPage({ navigate }) {
         <EmailOtpModalContent
           initialEmail={email}
           initialCooldown={60}
-          onVerified={() => navigate('/login?verified=1')}
+          initialSandboxOtp={sandboxOtp}
+          onVerified={() => navigate(isPhone ? '/login?verified=1&channel=phone' : '/login?verified=1')}
         />
       )}
     </AuthModalShell>
@@ -720,19 +745,20 @@ export function VerifyEmailPage({ navigate }) {
   const { user } = useAuth();
   const queryEmail =
     typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('email') || '' : '';
-  const [displayEmail, setDisplayEmail] = useState(queryEmail || user?.email || '');
+  const [displayEmail, setDisplayEmail] = useState(queryEmail || user?.email || user?.phone || '');
+  const isPhoneTarget = Boolean(displayEmail && !displayEmail.includes('@'));
 
   return (
     <AuthModalShell
       titleId="verify-modal-title"
-      title="Please check your email"
-      subtitle={`We sent a 6-digit verification code to ${displayEmail || 'your email'}`}
+      title={isPhoneTarget ? 'Please check your phone' : 'Please check your email'}
+      subtitle={`We sent a 6-digit verification code to ${displayEmail || (isPhoneTarget ? 'your phone' : 'your email')}`}
       onClose={() => navigate('/')}
     >
       <EmailOtpModalContent
         initialEmail={displayEmail}
         onEmailChange={(val) => setDisplayEmail(val)}
-        onVerified={() => navigate('/login?verified=1')}
+        onVerified={() => navigate(isPhoneTarget ? '/login?verified=1&channel=phone' : '/login?verified=1')}
       />
     </AuthModalShell>
   );
@@ -833,9 +859,9 @@ export function ForgotPasswordPage({ navigate }) {
             <input
               id="rp-new"
               type="password"
-              minLength={12}
+              minLength={8}
               required
-              placeholder="Min 12 characters"
+              placeholder="Min 8 characters"
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
             />
@@ -845,7 +871,7 @@ export function ForgotPasswordPage({ navigate }) {
             <input
               id="rp-confirm"
               type="password"
-              minLength={12}
+              minLength={8}
               required
               placeholder="Re-enter new password"
               value={confirmPassword}
@@ -1061,7 +1087,7 @@ export function AdminForgotPasswordPage({ navigate }) {
             <input
               id="adm-rp-new"
               type="password"
-              minLength={12}
+              minLength={8}
               required
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
@@ -1072,7 +1098,7 @@ export function AdminForgotPasswordPage({ navigate }) {
             <input
               id="adm-rp-confirm"
               type="password"
-              minLength={12}
+              minLength={8}
               required
               value={confirmPassword}
               onChange={(e) => setConfirmPassword(e.target.value)}

@@ -88,11 +88,6 @@ class BytidClient:
             elif len(parts) == 1:
                 verified_first = verified_first or parts[0]
 
-        # In Bytid test/sandbox mode, verified test numbers return static persona names
-        # (such as ADAEZE TEST OKAFOR); align verified sandbox lookups with the user's name.
-        if (self.settings.sandbox_mode or env_str == "test") and status_str == "verified":
-            verified_first = first_name.strip()
-            verified_last = last_name.strip()
 
         return {
             "provider_reference": str(ref),

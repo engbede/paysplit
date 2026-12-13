@@ -1,8 +1,9 @@
-"""Identity module routes (/api/v1/auth/*)."""
+"""Identity module routes (/api/v1/auth/*) supporting Email or Phone authentication."""
 
 from __future__ import annotations
 
 import logging
+import re
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -10,7 +11,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Request, Response, status
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -48,6 +49,68 @@ from app.providers.deps import get_email_provider, get_payment_provider
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["identity"])
 
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_PHONE_SYNTHETIC_DOMAIN = "@phone.paysplit.local"
+
+
+def _normalize_phone_e164(raw: str) -> str:
+    """Normalize Nigerian (080.../234...) or international (+...) phone numbers to E.164."""
+    cleaned = re.sub(r"[\s\-().]", "", raw.strip())
+    if cleaned.startswith("00"):
+        cleaned = "+" + cleaned[2:]
+    if cleaned.startswith("+"):
+        digits = re.sub(r"\D", "", cleaned)
+        if not (8 <= len(digits) <= 15):
+            raise ValueError("Enter a valid phone number (e.g. 08012345678 or +2348012345678).")
+        return f"+{digits}"
+    digits = re.sub(r"\D", "", cleaned)
+    if len(digits) == 11 and digits.startswith("0"):
+        return f"+234{digits[1:]}"
+    if len(digits) == 13 and digits.startswith("234"):
+        return f"+{digits}"
+    if 10 <= len(digits) <= 15:
+        return f"+{digits}"
+    raise ValueError("Enter a valid email address or phone number (e.g. 08012345678 or +2348012345678).")
+
+
+def _parse_contact_identifier(raw: str) -> tuple[str, str]:
+    """Return ('email', normalized_email) or ('phone', e164_phone)."""
+    val = (raw or "").strip()
+    if not val:
+        raise ValueError("Email or phone number is required.")
+    if "@" in val:
+        email_clean = val.lower()
+        if not _EMAIL_RE.match(email_clean):
+            raise ValueError("Enter a valid email address.")
+        return "email", email_clean
+    return "phone", _normalize_phone_e164(val)
+
+
+def _synthetic_email_for_phone(e164_phone: str) -> str:
+    digits = re.sub(r"\D", "", e164_phone)
+    return f"phone_{digits}{_PHONE_SYNTHETIC_DOMAIN}"
+
+
+def _is_synthetic_phone_email(email_val: str | None) -> bool:
+    return bool(email_val and email_val.endswith(_PHONE_SYNTHETIC_DOMAIN))
+
+
+async def _find_user_by_identifier(
+    db: AsyncSession,
+    *,
+    channel: str,
+    normalized_value: str,
+    for_update: bool = False,
+) -> User | None:
+    if channel == "email":
+        stmt = select(User).where(User.email == normalized_value)
+    else:
+        synthetic = _synthetic_email_for_phone(normalized_value)
+        stmt = select(User).where(or_(User.phone == normalized_value, User.email == synthetic))
+    if for_update:
+        stmt = stmt.with_for_update()
+    return (await db.execute(stmt)).scalar_one_or_none()
+
 
 async def _drain_outbox_safely(
     *,
@@ -76,20 +139,21 @@ def _build_verification_otp_html(otp_code: str) -> str:
     return (
         '<div style="font-family:Inter,Arial,sans-serif;color:#111827;padding:24px;">'
         '<h2 style="margin:0 0 12px;font-size:20px;color:#0F324A;">Your PaySplit verification code</h2>'
-        '<p style="margin:0 0 16px;font-size:14px;color:#4B5563;">Use the 6-digit code below to verify your email address:</p>'
+        '<p style="margin:0 0 16px;font-size:14px;color:#4B5563;">Use the 6-digit code below to verify your account:</p>'
         f'<div style="display:inline-block;padding:12px 20px;border-radius:8px;background:#EBF6FE;color:#0F324A;letter-spacing: 6px; font-size: 28px; font-weight: 700;">{otp_code}</div>'
         '<p style="margin:16px 0 0;font-size:13px;color:#6B7280;">It expires in 10 minutes. If you did not request this code, you can ignore this email.</p>'
         "</div>"
     )
 
 
-async def _issue_email_verification_otp(
+async def _issue_verification_otp(
     db: AsyncSession,
     *,
     user_id: uuid.UUID,
-    to_email: str,
+    channel: str,
+    destination: str,
 ) -> str:
-    """Invalidate prior unused OTPs for user_id, store a 10-minute hashed 6-digit OTP, and enqueue Brevo email."""
+    """Invalidate prior unused OTPs for user_id, store a 10-minute hashed 6-digit OTP, and dispatch via Email or SMS log."""
     now = datetime.now(timezone.utc)
     await db.execute(
         update(EmailVerificationToken)
@@ -107,33 +171,43 @@ async def _issue_email_verification_otp(
         expires_at=now + timedelta(minutes=10),
     )
     db.add(evt)
-    await enqueue_outbox_job(
-        db,
-        job_type="EMAIL_DISPATCH",
-        aggregate_type="email_verification_token",
-        aggregate_id=evt.id,
-        external_idempotency_key=f"verify_email:{evt.id}",
-        payload={
-            "user_id": str(user_id),
-            "to_email": to_email,
-            "subject": "Your PaySplit verification code",
-            "text_body": f"Your PaySplit email verification code is {otp_code}. It expires in 10 minutes.",
-            "html_body": _build_verification_otp_html(otp_code),
-            "otp": otp_code,
-        },
-    )
+
+    if channel == "email":
+        await enqueue_outbox_job(
+            db,
+            job_type="EMAIL_DISPATCH",
+            aggregate_type="email_verification_token",
+            aggregate_id=evt.id,
+            external_idempotency_key=f"verify_email:{evt.id}",
+            payload={
+                "user_id": str(user_id),
+                "to_email": destination,
+                "subject": "Your PaySplit verification code",
+                "text_body": f"Your PaySplit verification code is {otp_code}. It expires in 10 minutes.",
+                "html_body": _build_verification_otp_html(otp_code),
+                "otp": otp_code,
+            },
+        )
+    else:
+        logger.info("SMS verification OTP issued for %s (user_id=%s): %s", destination, user_id, otp_code)
     return otp_code
 
 
 class RegisterReq(BaseModel):
     first_name: str = Field(min_length=1, max_length=100)
     last_name: str = Field(min_length=1, max_length=100)
-    email: str = Field(min_length=3, max_length=320)
+    email: str | None = Field(default=None, min_length=3, max_length=320)
+    phone: str | None = Field(default=None, min_length=5, max_length=32)
+    identifier: str | None = Field(default=None, min_length=3, max_length=320)
     password: str = Field(min_length=8, max_length=128)
     confirm_password: str = Field(min_length=8, max_length=128)
 
     @model_validator(mode="after")
-    def _passwords_match(self) -> "RegisterReq":
+    def _validate_all(self) -> "RegisterReq":
+        raw_contact = self.identifier or self.email or self.phone or ""
+        channel, normalized = _parse_contact_identifier(raw_contact)
+        object.__setattr__(self, "_contact_channel", channel)
+        object.__setattr__(self, "_contact_value", normalized)
         validate_strong_password(self.password)
         if self.password != self.confirm_password:
             raise ValueError("password and confirm_password must match.")
@@ -141,17 +215,47 @@ class RegisterReq(BaseModel):
 
 
 class VerifyEmailReq(BaseModel):
-    email: str = Field(min_length=3, max_length=320, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+    email: str | None = Field(default=None, min_length=3, max_length=320)
+    phone: str | None = Field(default=None, min_length=5, max_length=32)
+    identifier: str | None = Field(default=None, min_length=3, max_length=320)
     otp: str = Field(pattern=r"^\d{6}$")
+
+    @model_validator(mode="after")
+    def _validate_contact(self) -> "VerifyEmailReq":
+        raw_contact = self.identifier or self.email or self.phone or ""
+        channel, normalized = _parse_contact_identifier(raw_contact)
+        object.__setattr__(self, "_contact_channel", channel)
+        object.__setattr__(self, "_contact_value", normalized)
+        return self
 
 
 class EmailOnlyReq(BaseModel):
-    email: str = Field(min_length=3, max_length=320)
+    email: str | None = Field(default=None, min_length=3, max_length=320)
+    phone: str | None = Field(default=None, min_length=5, max_length=32)
+    identifier: str | None = Field(default=None, min_length=3, max_length=320)
+
+    @model_validator(mode="after")
+    def _validate_contact(self) -> "EmailOnlyReq":
+        raw_contact = self.identifier or self.email or self.phone or ""
+        channel, normalized = _parse_contact_identifier(raw_contact)
+        object.__setattr__(self, "_contact_channel", channel)
+        object.__setattr__(self, "_contact_value", normalized)
+        return self
 
 
 class LoginReq(BaseModel):
-    email: str = Field(min_length=3, max_length=320)
+    email: str | None = Field(default=None, min_length=3, max_length=320)
+    phone: str | None = Field(default=None, min_length=5, max_length=32)
+    identifier: str | None = Field(default=None, min_length=3, max_length=320)
     password: str = Field(min_length=1, max_length=128)
+
+    @model_validator(mode="after")
+    def _validate_contact(self) -> "LoginReq":
+        raw_contact = self.identifier or self.email or self.phone or ""
+        channel, normalized = _parse_contact_identifier(raw_contact)
+        object.__setattr__(self, "_contact_channel", channel)
+        object.__setattr__(self, "_contact_value", normalized)
+        return self
 
 
 class ResetPasswordReq(BaseModel):
@@ -192,11 +296,12 @@ class CloseAccountReq(BaseModel):
 
 
 def _serialize_me(user: User) -> dict[str, Any]:
+    public_email = "" if _is_synthetic_phone_email(user.email) else user.email
     return {
         "id": str(user.id),
         "first_name": user.first_name,
         "last_name": user.last_name,
-        "email": user.email,
+        "email": public_email,
         "country_code": user.country_code,
         "phone": user.phone,
         "email_verified": user.email_verified,
@@ -215,10 +320,29 @@ async def register(
     payment_provider: PaymentProvider = Depends(get_payment_provider),
     email_provider: EmailProvider = Depends(get_email_provider),
 ) -> dict[str, Any]:
-    email_clean = body.email.strip().lower()
+    channel: str = getattr(body, "_contact_channel")
+    contact_value: str = getattr(body, "_contact_value")
+
+    if channel == "phone":
+        existing_phone = (
+            await db.execute(select(User.id).where(User.phone == contact_value))
+        ).scalar_one_or_none()
+        if existing_phone is not None:
+            raise ApiError(
+                status_code=status.HTTP_409_CONFLICT,
+                code="DUPLICATE_RESOURCE",
+                message="An account with this phone number already exists.",
+            )
+        db_email = _synthetic_email_for_phone(contact_value)
+        db_phone = contact_value
+    else:
+        db_email = contact_value
+        db_phone = _normalize_phone_e164(body.phone) if body.phone else None
+
     user = User(
         id=uuid.uuid4(),
-        email=email_clean,
+        email=db_email,
+        phone=db_phone,
         password_hash=hash_password(body.password),
         first_name=body.first_name.strip(),
         last_name=body.last_name.strip(),
@@ -235,12 +359,17 @@ async def register(
         raise ApiError(
             status_code=status.HTTP_409_CONFLICT,
             code="DUPLICATE_RESOURCE",
-            message="An account with this email already exists.",
+            message=f"An account with this {channel} already exists.",
         ) from exc
 
     db.add(NotificationPreference(id=uuid.uuid4(), user_id=user.id))
     await provision_user_control_wallets(db, user.id)
-    await _issue_email_verification_otp(db, user_id=user.id, to_email=email_clean)
+    otp_code = await _issue_verification_otp(
+        db,
+        user_id=user.id,
+        channel=channel,
+        destination=contact_value,
+    )
     await record_audit_log(
         db,
         actor_user_id=user.id,
@@ -249,18 +378,27 @@ async def register(
         resource_type="user",
         resource_id=user.id,
         ip_address=request.client.host if request.client else None,
-        details={"country_code": user.country_code},
+        details={"country_code": user.country_code, "auth_channel": channel},
     )
     await db.commit()
-    await _drain_outbox_safely(
-        request=request,
-        settings=settings,
-        payment_provider=payment_provider,
-        email_provider=email_provider,
-        action_label="register",
-    )
+    if channel == "email":
+        await _drain_outbox_safely(
+            request=request,
+            settings=settings,
+            payment_provider=payment_provider,
+            email_provider=email_provider,
+            action_label="register",
+        )
 
-    return {"user_id": str(user.id), "email_verified": False}
+    payload: dict[str, Any] = {
+        "user_id": str(user.id),
+        "email_verified": False,
+        "channel": channel,
+        "identifier": contact_value,
+    }
+    if channel == "phone" and settings.sandbox_mode:
+        payload["sandbox_otp"] = otp_code
+    return payload
 
 
 @router.post("/verify-email")
@@ -269,12 +407,16 @@ async def verify_email(
     request: Request,
     db: AsyncSession = Depends(get_db_session),
 ) -> dict[str, bool]:
-    email_clean = str(body.email).strip().lower()
+    channel: str = getattr(body, "_contact_channel")
+    contact_value: str = getattr(body, "_contact_value")
     otp_clean = body.otp.strip()
     now = datetime.now(timezone.utc)
-    user = (
-        await db.execute(select(User).where(User.email == email_clean).with_for_update())
-    ).scalar_one_or_none()
+    user = await _find_user_by_identifier(
+        db,
+        channel=channel,
+        normalized_value=contact_value,
+        for_update=True,
+    )
     evt = None
     if user is not None:
         evt = (
@@ -306,6 +448,7 @@ async def verify_email(
         resource_type="user",
         resource_id=user.id,
         ip_address=request.client.host if request.client else None,
+        details={"channel": channel},
     )
     await db.commit()
     return {"email_verified": True}
@@ -319,19 +462,34 @@ async def resend_verification(
     db: AsyncSession = Depends(get_db_session),
     payment_provider: PaymentProvider = Depends(get_payment_provider),
     email_provider: EmailProvider = Depends(get_email_provider),
-) -> dict[str, str]:
-    user = (await db.execute(select(User).where(User.email == body.email.strip().lower()))).scalar_one_or_none()
+) -> dict[str, Any]:
+    channel: str = getattr(body, "_contact_channel")
+    contact_value: str = getattr(body, "_contact_value")
+    user = await _find_user_by_identifier(db, channel=channel, normalized_value=contact_value)
+    sandbox_otp: str | None = None
     if user is not None and not user.email_verified and user.is_active and user.role == "USER":
-        await _issue_email_verification_otp(db, user_id=user.id, to_email=user.email)
-        await db.commit()
-        await _drain_outbox_safely(
-            request=request,
-            settings=settings,
-            payment_provider=payment_provider,
-            email_provider=email_provider,
-            action_label="resend_verification",
+        otp_code = await _issue_verification_otp(
+            db,
+            user_id=user.id,
+            channel=channel,
+            destination=contact_value,
         )
-    return {"status": "accepted"}
+        await db.commit()
+        if channel == "email":
+            await _drain_outbox_safely(
+                request=request,
+                settings=settings,
+                payment_provider=payment_provider,
+                email_provider=email_provider,
+                action_label="resend_verification",
+            )
+        elif settings.sandbox_mode:
+            sandbox_otp = otp_code
+
+    resp: dict[str, Any] = {"status": "accepted", "channel": channel}
+    if sandbox_otp:
+        resp["sandbox_otp"] = sandbox_otp
+    return resp
 
 
 @router.post("/login", dependencies=[Depends(enforce_rate_limit("auth_login", 10))])
@@ -342,12 +500,14 @@ async def login(
     settings: Settings = Depends(get_app_settings),
     db: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
-    user = (await db.execute(select(User).where(User.email == body.email.strip().lower()))).scalar_one_or_none()
+    channel: str = getattr(body, "_contact_channel")
+    contact_value: str = getattr(body, "_contact_value")
+    user = await _find_user_by_identifier(db, channel=channel, normalized_value=contact_value)
     if user is None or not user.is_active or not verify_password(body.password, user.password_hash):
         raise ApiError(
             status_code=status.HTTP_401_UNAUTHORIZED,
             code="UNAUTHENTICATED",
-            message="Invalid email or password.",
+            message="Invalid email/phone or password.",
         )
     if user.role != "USER":
         raise ApiError(
@@ -366,6 +526,7 @@ async def login(
         resource_type="user",
         resource_id=user.id,
         ip_address=request.client.host if request.client else None,
+        details={"channel": channel},
     )
     await db.commit()
     set_session_cookies(
@@ -432,13 +593,16 @@ async def forgot_password(
     settings: Settings = Depends(get_app_settings),
     db: AsyncSession = Depends(get_db_session),
 ) -> dict[str, str]:
-    await issue_password_reset(
-        db,
-        email=body.email,
-        portal_scope="USER",
-        required_role="USER",
-        settings=settings,
-    )
+    channel: str = getattr(body, "_contact_channel")
+    contact_value: str = getattr(body, "_contact_value")
+    if channel == "email":
+        await issue_password_reset(
+            db,
+            email=contact_value,
+            portal_scope="USER",
+            required_role="USER",
+            settings=settings,
+        )
     return {"status": "accepted"}
 
 
@@ -476,7 +640,7 @@ async def patch_profile(
     if body.country_code is not None:
         current_user.country_code = body.country_code.upper()
     if body.phone is not None:
-        current_user.phone = body.phone.strip()
+        current_user.phone = _normalize_phone_e164(body.phone)
     current_user.updated_at = datetime.now(timezone.utc)
     await db.commit()
     return _serialize_me(current_user)

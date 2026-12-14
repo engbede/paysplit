@@ -104,3 +104,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
 
 app = create_app()
+
+
+@app.get("/", include_in_schema=False)
+async def root() -> dict[str, str]:
+    return {
+        "service": "PaySplit API",
+        "status": "ok",
+        "health": "/api/v1/health",
+    }

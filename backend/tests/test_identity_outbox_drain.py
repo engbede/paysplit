@@ -123,7 +123,7 @@ def test_register_and_resend_trigger_immediate_outbox_drain(monkeypatch: Any) ->
         json={"email": "ada.inbox@example.com"},
     )
     assert resend_resp.status_code == 202
-    assert resend_resp.json() == {"status": "accepted"}
+    assert resend_resp.json() == {"status": "accepted", "channel": "email"}
     assert "commit" in fake_db.events
     assert len(drain_calls) == 2
 
@@ -235,10 +235,11 @@ async def test_six_digit_otp_generation_invalidation_and_verification(monkeypatc
     monkeypatch.setattr(identity_router, "enqueue_outbox_job", _capture_outbox)
     monkeypatch.setattr(identity_router, "record_audit_log", _noop_audit)
 
-    otp_code = await identity_router._issue_email_verification_otp(
+    otp_code = await identity_router._issue_verification_otp(
         otp_db,
         user_id=user_id,
-        to_email="ada.otp@example.com",
+        channel="email",
+        destination="ada.otp@example.com",
     )
     assert re.fullmatch(r"\d{6}", otp_code)
     assert stored_tokens[0].used_at is not None  # prior unused OTP invalidated

@@ -3,7 +3,7 @@
   "rewrites": [
     {
       "source": "/api/v1/:path*",
-      "destination": "https://paysplit-api.onrender.com/api/v1/:path*"
+      "destination": "https://paysplit-rym9.onrender.com/api/v1/:path*"
     },
     {
       "source": "/(.*)",

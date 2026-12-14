@@ -407,8 +407,71 @@ export function KycOnboardingPage({ navigate }) {
   const approvedCredentialLabel = formatCredentialLabel(history[0]?.id_type || idType);
 
   return (
-    <div className="stack-md">
-      <div className="row-between">
+    <div className="stack-md ps-kyc-mobile-page">
+      {/* Mobile-only Figma Wizard Header (<= 480px) */}
+      <div className="ps-kyc-mobile-chrome">
+        <div className="ps-setup-topbar">
+          <button
+            type="button"
+            className="auth-mobile-back-btn"
+            aria-label="Go back"
+            onClick={() => (wizardStep > 1 ? setWizardStep((s) => s - 1) : navigate('/dashboard?setup=1'))}
+          >
+            &larr;
+          </button>
+        </div>
+
+        <header className="ps-setup-header">
+          <h1 className="ps-setup-title">Profile &amp; Identity Verification</h1>
+          <p className="ps-setup-subtitle">
+            Verify using a government-issued ID to unlock splitting and your dedicated account.
+          </p>
+        </header>
+
+        <div className="ps-setup-stepper-box">
+          <div className="ps-setup-stepper-row">
+            {[
+              { num: 1, label: 'Profile', icon: '👤' },
+              { num: 2, label: 'Identity', icon: '🪪' },
+              { num: 3, label: 'Liveness', icon: '📷' },
+            ].map((node, idx) => (
+              <span key={node.num} style={{ display: "contents" }}>
+                <button
+                  type="button"
+                  className={`ps-setup-step-node${wizardStep >= node.num ? ' active' : ''}`}
+                  onClick={() => setWizardStep(node.num)}
+                  aria-label={node.label}
+                >
+                  <span aria-hidden="true">{node.icon}</span>
+                </button>
+                {idx < 2 && (
+                  <span
+                    className={`ps-setup-step-line${wizardStep > node.num ? ' active' : ''}`}
+                    aria-hidden="true"
+                  />
+                )}
+              </span>
+            ))}
+            <button
+              type="button"
+              className="ps-setup-stepper-chevron"
+              aria-label="Toggle step details"
+              onClick={() => setMobileStepperExpanded((v) => !v)}
+            >
+              {mobileStepperExpanded ? '⌃' : '⌄'}
+            </button>
+          </div>
+          {mobileStepperExpanded && (
+            <div className="ps-setup-stepper-legend" style={{ gridTemplateColumns: 'repeat(3, 1fr)' }}>
+              <span>1. Profile Basics</span>
+              <span>2. Identity ID</span>
+              <span>3. Liveness</span>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="row-between ps-kyc-desktop-only">
         <div>
           <h1 className="kyc-page-title">Complete KYC</h1>
           <nav className="kyc-breadcrumb" aria-label="Breadcrumb">
@@ -929,7 +992,7 @@ export function KycOnboardingPage({ navigate }) {
           </div>
         </div>
 
-      <div className="card stack-sm">
+      <div className="card stack-sm ps-kyc-desktop-only">
         <h2>Verification History</h2>
         {history.length === 0 ? (
           <EmptyState

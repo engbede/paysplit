@@ -1100,6 +1100,7 @@ export function CreateNewWalletModal({
   initialValues = null,
   busy = false,
   onClose,
+  onGoHome,
   onSubmitWallet,
 }) {
   const [name, setName] = useState('');
@@ -1108,10 +1109,15 @@ export function CreateNewWalletModal({
   const [noTarget, setNoTarget] = useState(false);
   const [accentColor, setAccentColor] = useState('green');
   const [localError, setLocalError] = useState('');
+  const [createdSuccess, setCreatedSuccess] = useState(false);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setCreatedSuccess(false);
+      return;
+    }
     setLocalError('');
+    setCreatedSuccess(false);
     if (initialValues) {
       setName(initialValues.name || '');
       setCategory(initialValues.category || 'Emergency');
@@ -1147,16 +1153,85 @@ export function CreateNewWalletModal({
         return;
       }
     }
-    await onSubmitWallet(
+    const isMobileCreateSuccess =
+      typeof window !== 'undefined' &&
+      window.innerWidth <= 480 &&
+      !editMode &&
+      !goToRules;
+
+    const ok = await onSubmitWallet(
       {
         name: name.trim(),
         category: category || 'Emergency',
         target_amount_kobo: targetKobo,
         accent_color: accentColor,
       },
-      { goToRules }
+      { goToRules, keepOpenOnSuccess: isMobileCreateSuccess }
     );
+    if (ok !== false && isMobileCreateSuccess) {
+      setCreatedSuccess(true);
+    }
   };
+
+  if (createdSuccess) {
+    return (
+      <div
+        className="ps-create-wallet-backdrop"
+        role="presentation"
+        onClick={(e) => {
+          if (e.target === e.currentTarget && onClose) onClose();
+        }}
+      >
+        <div
+          className="ps-create-wallet-card ps-wallet-success-sheet fade-in"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="wallet-created-success-title"
+        >
+          <div className="ps-wallet-success-sunburst" aria-hidden="true">
+            <div className="ps-wallet-success-badge">
+              <svg width="30" height="30" viewBox="0 0 24 24" fill="none">
+                <path
+                  d="M5 13l4 4L19 7"
+                  stroke="#FFFFFF"
+                  strokeWidth="3.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </div>
+          </div>
+
+          <h2 id="wallet-created-success-title" className="ps-wallet-success-title">
+            Wallet Created Successfully
+          </h2>
+          <p className="ps-wallet-success-sub">
+            Your wallet has been created successfully!
+          </p>
+
+          <div className="ps-create-wallet-actions">
+            <button
+              type="button"
+              className="ps-cw-btn-save"
+              onClick={onClose}
+            >
+              Close
+            </button>
+            <button
+              type="button"
+              className="ps-cw-btn-rule"
+              onClick={() => {
+                if (onClose) onClose();
+                if (onGoHome) onGoHome();
+              }}
+            >
+              Go Home
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div

@@ -211,7 +211,7 @@ export function WalletsPage({ navigate }) {
     setCreateOpen(true);
   };
 
-  const handleSaveWallet = async (walletPayload, { goToRules = false } = {}) => {
+  const handleSaveWallet = async (walletPayload, { goToRules = false, keepOpenOnSuccess = false } = {}) => {
     setError(null);
     setBusy(true);
     try {
@@ -238,15 +238,19 @@ export function WalletsPage({ navigate }) {
           // ignore storage quota errors
         }
       }
-      setCreateOpen(false);
+      if (!keepOpenOnSuccess) {
+        setCreateOpen(false);
+      }
       if (goToRules) {
         navigate('/split-rules');
-        return;
+        return true;
       }
       await loadWallets();
       if (activeWalletId) await loadSingleWalletDetail(activeWalletId);
+      return true;
     } catch (err) {
       setError(err);
+      return false;
     } finally {
       setBusy(false);
     }
@@ -323,6 +327,76 @@ export function WalletsPage({ navigate }) {
     }
   };
 
+  const [mobileCarouselIdx, setMobileCarouselIdx] = useState(0);
+  const [allActivitiesMobileOpen, setAllActivitiesMobileOpen] = useState(false);
+  const [mobileActionsOpen, setMobileActionsOpen] = useState(false);
+
+  const mobileSingleWalletGroupedActivity = useMemo(() => {
+    const order = [];
+    const map = new Map();
+    walletActivity.slice(0, 15).forEach((item, idx) => {
+      const d = item.created_at ? new Date(item.created_at) : null;
+      const month =
+        d && !Number.isNaN(d.getTime())
+          ? d.toLocaleDateString('en-US', { month: 'long' })
+          : 'January';
+      if (!map.has(month)) {
+        map.set(month, []);
+        order.push(month);
+      }
+      map.get(month).push({ item, idx });
+    });
+    return order.map((month) => ({ month, rows: map.get(month) }));
+  }, [walletActivity]);
+
+  const filteredAllActivitiesMobile = useMemo(() => {
+    const sourceList = activeWalletId ? walletActivity : allActivity;
+    const filtered = sourceList.filter((item) => {
+      const isCredit = item.direction === 'CREDIT';
+      if (flowFilter === 'IN' && !isCredit) return false;
+      if (flowFilter === 'OUT' && isCredit) return false;
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase();
+        const hay = `${item.reference || ''} ${item._walletName || ''} ${item.description || ''} ${item._walletCategory || ''}`.toLowerCase();
+        return hay.includes(q);
+      }
+      return true;
+    });
+    const order = [];
+    const map = new Map();
+    filtered.forEach((item, idx) => {
+      const d = item.created_at ? new Date(item.created_at) : null;
+      const month =
+        d && !Number.isNaN(d.getTime())
+          ? d.toLocaleDateString('en-US', { month: 'long' })
+          : 'January';
+      if (!map.has(month)) {
+        map.set(month, []);
+        order.push(month);
+      }
+      map.get(month).push({ item, idx });
+    });
+    return order.map((month) => ({ month, rows: map.get(month) }));
+  }, [activeWalletId, walletActivity, allActivity, flowFilter, searchQuery]);
+
+  const mobileGroupedActivity = useMemo(() => {
+    const order = [];
+    const map = new Map();
+    allActivity.slice(0, 12).forEach((item, idx) => {
+      const d = item.created_at ? new Date(item.created_at) : null;
+      const month =
+        d && !Number.isNaN(d.getTime())
+          ? d.toLocaleDateString('en-US', { month: 'long' })
+          : 'January';
+      if (!map.has(month)) {
+        map.set(month, []);
+        order.push(month);
+      }
+      map.get(month).push({ item, idx });
+    });
+    return order.map((month) => ({ month, rows: map.get(month) }));
+  }, [allActivity]);
+
   if (loading) return <LoadingBlock label="Loading destinations..." />;
 
   const activeWalletSummary = activeWalletId
@@ -330,7 +404,623 @@ export function WalletsPage({ navigate }) {
     : null;
 
   return (
-    <div className="ps-page-shell">
+    <div className="ps-page-shell ps-dest-shell">
+      {/* Mobile-Only Figma All Activities View (<= 480px, Screenshots 153849 & 154940) */}
+      {allActivitiesMobileOpen && (
+        <div className="ps-mobile-all-act-page fade-in">
+          <div className="ps-mobile-all-act-top">
+            <div className="ps-mobile-all-act-header">
+              <button
+                type="button"
+                className="auth-mobile-back-btn"
+                aria-label="Back to Destination"
+                onClick={() => setAllActivitiesMobileOpen(false)}
+              >
+                &larr;
+              </button>
+              <h1>Details</h1>
+            </div>
+
+            <div className="ps-mobile-history-search">
+              <svg width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <circle cx="9" cy="9" r="6" stroke="#94A3B8" strokeWidth="1.7" />
+                <path d="m13.5 13.5 3.5 3.5" stroke="#94A3B8" strokeWidth="1.7" strokeLinecap="round" />
+              </svg>
+              <input
+                type="search"
+                placeholder="Search"
+                aria-label="Search activities"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+            </div>
+
+            <div className="ps-mobile-history-tabs" role="tablist" aria-label="Filter activities">
+              {[
+                { id: 'ALL', label: 'All' },
+                { id: 'IN', label: 'Money In' },
+                { id: 'OUT', label: 'Money Out' },
+              ].map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={flowFilter === tab.id}
+                  className={`ps-mobile-history-tab${flowFilter === tab.id ? ' active' : ''}`}
+                  onClick={() => setFlowFilter(tab.id)}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="ps-mobile-history-body">
+            {filteredAllActivitiesMobile.length === 0 ? (
+              <div className="ps-mobile-dest-no-act" style={{ textAlign: 'center', padding: '40px 16px' }}>
+                No matching wallet activities found.
+              </div>
+            ) : (
+              filteredAllActivitiesMobile.map((group) => (
+                <section key={group.month} className="ps-mobile-history-group">
+                  <div className="ps-mobile-history-month-row">
+                    <h2>{group.month}</h2>
+                    <span className="ps-mobile-history-month-line" aria-hidden="true" />
+                  </div>
+
+                  <div className="ps-mobile-history-list">
+                    {group.rows.map(({ item, idx }) => {
+                      const badgeMod = idx % 4 === 0 ? 'green' : idx % 4 === 2 ? 'dark' : 'rose';
+                      const isRedAmt = idx % 2 === 0;
+                      const labelText = item._walletName || item.description || 'Primary Spend Account';
+                      const dateStr = item.created_at
+                        ? new Date(item.created_at).toLocaleDateString('en-US', {
+                            month: 'short',
+                            day: 'numeric',
+                            year: 'numeric',
+                          })
+                        : 'Jan 21, 2025';
+                      return (
+                        <button
+                          key={item.id || idx}
+                          type="button"
+                          className="ps-mobile-history-row"
+                          onClick={() => navigate('/transactions')}
+                        >
+                          <span className={`ps-mobile-all-act-icon ${badgeMod}`} aria-hidden="true">
+                            {badgeMod === 'dark' ? (
+                              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+                                <line x1="22" y1="2" x2="11" y2="13" />
+                                <polygon points="22 2 15 22 11 13 2 9 22 2" />
+                              </svg>
+                            ) : (
+                              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+                                <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                                <path d="M3 3v5h5" />
+                                <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+                                <path d="M16 16h5v5" />
+                              </svg>
+                            )}
+                          </span>
+
+                          <div className="ps-mobile-history-info">
+                            <strong>{labelText}</strong>
+                            <span>{dateStr}</span>
+                          </div>
+
+                          <div className="ps-mobile-history-right">
+                            <span className={`ps-mobile-history-amt${isRedAmt ? ' red' : ''}`}>
+                              -{formatNairaFromKobo(item.amount_kobo)}
+                            </span>
+                            <span className="ps-mobile-history-status success">Success</span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Mobile-Only Figma Destination — Wallet View (<= 480px, Screenshot 153048) */}
+      {!activeWalletSummary && !allActivitiesMobileOpen && (
+        <div className="ps-mobile-dest-view">
+          <header className="ps-mobile-dest-header">
+            <h1>Destination</h1>
+          </header>
+
+          <div className="ps-mobile-dest-body">
+            {/* Centered Wallet | Beneficiary Pill Switch */}
+            <div className="ps-mobile-dest-switch-wrap">
+              <div className="ps-mobile-dest-switch" role="tablist" aria-label="Destination type">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected="true"
+                  className="ps-mobile-dest-tab active"
+                >
+                  Wallet
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected="false"
+                  className="ps-mobile-dest-tab"
+                  onClick={() => navigate('/beneficiaries')}
+                >
+                  Beneficiary
+                </button>
+              </div>
+            </div>
+
+            {/* Horizontal Swipeable Wallet Carousel */}
+            {wallets.length === 0 ? (
+              <div className="ps-mobile-dest-empty-card">
+                <p>No wallets created yet</p>
+                <span>Create a goal wallet to automate your salary splits.</span>
+              </div>
+            ) : (
+              <>
+                <div
+                  className="ps-mobile-wallet-carousel"
+                  onScroll={(e) => {
+                    const el = e.currentTarget;
+                    const cardW = 316;
+                    const idx = Math.min(
+                      wallets.length - 1,
+                      Math.max(0, Math.round(el.scrollLeft / cardW))
+                    );
+                    if (idx !== mobileCarouselIdx) setMobileCarouselIdx(idx);
+                  }}
+                >
+                  {wallets.map((w, idx) => {
+                    const theme = DEST_WALLET_THEMES[idx % DEST_WALLET_THEMES.length];
+                    const balKobo = parseKobo(w.balance_kobo || '0');
+                    const tgtKobo = parseKobo(w.target_amount_kobo || '0');
+                    let pctNum = 0;
+                    if (w.progress_bps !== null && w.progress_bps !== undefined) {
+                      pctNum = Math.min(100, Math.max(0, Math.round(Number(w.progress_bps) / 100)));
+                    } else if (tgtKobo > 0n) {
+                      pctNum = Math.min(100, Math.max(0, Number((balKobo * 100n) / tgtKobo)));
+                    }
+
+                    return (
+                      <article
+                        key={w.id}
+                        className="ps-mobile-wallet-card"
+                        style={{ background: theme.bg, borderColor: theme.border }}
+                      >
+                        <div className="ps-mobile-wc-top">
+                          <div className="ps-mobile-wc-left">
+                            <span
+                              className="ps-mobile-wc-icon"
+                              style={{ background: theme.iconBg }}
+                              aria-hidden="true"
+                            >
+                              <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+                                <path
+                                  d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z"
+                                  stroke="#FFFFFF"
+                                  strokeWidth="1.8"
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                />
+                              </svg>
+                            </span>
+                            <div>
+                              <h2>{w.name}</h2>
+                              <span>{w.category || 'Vacation'}</span>
+                            </div>
+                          </div>
+
+                          <strong className="ps-mobile-wc-bal">
+                            {formatNairaFromKobo(w.balance_kobo || '0')}
+                          </strong>
+                        </div>
+
+                        <div className="ps-mobile-wc-progress">
+                          <div className="ps-mobile-wc-meta">
+                            <span>
+                              Target:{' '}
+                              <strong>
+                                {w.target_amount_kobo
+                                  ? formatNairaFromKobo(w.target_amount_kobo)
+                                  : 'No target'}
+                              </strong>
+                            </span>
+                            <strong>{pctNum}%</strong>
+                          </div>
+
+                          <div
+                            className="ps-dest-slider-track"
+                            role="progressbar"
+                            aria-valuenow={pctNum}
+                            aria-valuemin={0}
+                            aria-valuemax={100}
+                          >
+                            <div
+                              className="ps-dest-slider-fill"
+                              style={{ width: `${Math.max(8, pctNum)}%` }}
+                            />
+                            <span
+                              className="ps-dest-slider-knob"
+                              style={{ left: `calc(${Math.min(95, Math.max(6, pctNum))}% - 11px)` }}
+                            />
+                          </div>
+                        </div>
+
+                        <div className="ps-mobile-wc-foot">
+                          <span>Created: {formatCreatedShortDate(w.created_at)}</span>
+                          <button
+                            type="button"
+                            className="ps-dest-view-link"
+                            onClick={() => setActiveWalletId(w.id)}
+                          >
+                            <span>View wallet</span>
+                            <span aria-hidden="true">&rarr;</span>
+                          </button>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+
+                {/* Carousel Pagination Capsules */}
+                <div className="ps-mobile-wc-dots" aria-hidden="true">
+                  {Array.from({ length: Math.max(4, wallets.length) }).map((_, dotIdx) => (
+                    <span
+                      key={dotIdx}
+                      className={`ps-mobile-wc-dot${mobileCarouselIdx === dotIdx ? ' active' : ''}`}
+                    />
+                  ))}
+                </div>
+              </>
+            )}
+
+            {/* Centered + Create Wallet Button */}
+            <div className="ps-mobile-create-wallet-row">
+              <button
+                type="button"
+                className="ps-mobile-create-wallet-btn"
+                onClick={openCreate}
+              >
+                <span>+</span>
+                <span>Create Wallet</span>
+              </button>
+            </div>
+
+            {/* Recent Activity Section */}
+            <div className="ps-mobile-dest-recent-head">
+              <h2>Recent Activity</h2>
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setFlowFilter('ALL');
+                  setAllActivitiesMobileOpen(true);
+                }}
+              >
+                See all
+              </button>
+            </div>
+
+            <div className="ps-mobile-dest-recent-card">
+              {mobileGroupedActivity.length === 0 ? (
+                <div className="ps-mobile-dest-no-act">
+                  No wallet activity yet. Automated salary splits will appear here.
+                </div>
+              ) : (
+                mobileGroupedActivity.map((group) => (
+                  <div key={group.month} className="ps-mobile-dest-month-group">
+                    <div className="ps-mobile-history-month-row">
+                      <h3>{group.month}</h3>
+                      <span className="ps-mobile-history-month-line" aria-hidden="true" />
+                    </div>
+
+                    <div className="ps-mobile-dest-act-list">
+                      {group.rows.map(({ item, idx }) => {
+                        const isCredit = item.direction === 'CREDIT';
+                        const isGreenIcon = idx < 2;
+                        const isRedAmount = idx === 0 || idx === 2;
+                        const destLabel = isCredit
+                          ? `${item._walletName || 'Dec Trip Fund'} Wallet`
+                          : item.description || 'Split from Salary';
+                        const dateStr = item.created_at
+                          ? new Date(item.created_at).toLocaleDateString('en-US', {
+                              month: 'short',
+                              day: 'numeric',
+                              year: 'numeric',
+                            })
+                          : 'Jan 21, 2025';
+                        return (
+                          <button
+                            key={item.id || idx}
+                            type="button"
+                            className="ps-mobile-history-row"
+                            onClick={() => navigate('/transactions')}
+                          >
+                            <span
+                              className={`ps-mobile-dest-act-icon ${isGreenIcon ? 'green' : 'rose'}`}
+                              aria-hidden="true"
+                            >
+                              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+                                <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                                <path d="M3 3v5h5" />
+                                <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+                                <path d="M16 16h5v5" />
+                              </svg>
+                            </span>
+
+                            <div className="ps-mobile-history-info">
+                              <strong>{destLabel}</strong>
+                              <span>{dateStr}</span>
+                            </div>
+
+                            <div className="ps-mobile-history-right">
+                              <span className={`ps-mobile-history-amt${isRedAmount ? ' red' : ''}`}>
+                                -{formatNairaFromKobo(item.amount_kobo)}
+                              </span>
+                              <span className="ps-mobile-history-status success">Success</span>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Mobile-Only Figma Wallet - Details View (<= 480px, Screenshot 154230) */}
+      {activeWalletSummary && !allActivitiesMobileOpen && (() => {
+        const availKobo = detail?.available_balance_kobo ?? activeWalletSummary.balance_kobo ?? '0';
+        const allocKobo = detail?.total_allocated_kobo ?? availKobo;
+        const movedKobo = detail?.total_moved_back_kobo ?? '0';
+        const targetKobo = detail?.target_amount_kobo ?? activeWalletSummary.target_amount_kobo;
+        const balNum = parseKobo(availKobo);
+        const tgtNum = parseKobo(targetKobo || '0');
+        let pctNum = 0;
+        if (detail?.progress_bps !== null && detail?.progress_bps !== undefined) {
+          pctNum = Math.min(100, Math.max(0, Math.round(Number(detail.progress_bps) / 100)));
+        } else if (tgtNum > 0n) {
+          pctNum = Math.min(100, Math.max(0, Number((balNum * 100n) / tgtNum)));
+        }
+        const canMove =
+          user?.kyc_status === 'APPROVED' &&
+          (detail?.available_balance_kobo || activeWalletSummary.balance_kobo || '0') !== '0';
+
+        return (
+          <div
+            className="ps-mobile-wd-page fade-in"
+            onClick={() => {
+              if (mobileActionsOpen) setMobileActionsOpen(false);
+            }}
+          >
+            {/* Top Bar: <- Wallet Name | ⋮ Actions Menu */}
+            <header className="ps-mobile-wd-header">
+              <div className="ps-mobile-wd-head-left">
+                <button
+                  type="button"
+                  className="auth-mobile-back-btn"
+                  aria-label="Back to Destination"
+                  onClick={() => {
+                    setMobileActionsOpen(false);
+                    setActiveWalletId(null);
+                    setDetail(null);
+                  }}
+                >
+                  &larr;
+                </button>
+                <h1>{activeWalletSummary.name}</h1>
+              </div>
+
+              <div className="ps-mobile-wd-menu-wrap" onClick={(e) => e.stopPropagation()}>
+                <button
+                  type="button"
+                  className="ps-mobile-wd-dots-btn"
+                  aria-label="Wallet actions"
+                  aria-expanded={mobileActionsOpen}
+                  onClick={() => setMobileActionsOpen((v) => !v)}
+                >
+                  &#8942;
+                </button>
+
+                {mobileActionsOpen && (
+                  <div className="ps-mobile-wd-popover" role="menu">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMobileActionsOpen(false);
+                        openEdit();
+                      }}
+                    >
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={!canMove}
+                      onClick={() => {
+                        setMobileActionsOpen(false);
+                        setMoveOpen(true);
+                      }}
+                    >
+                      Move
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="danger"
+                      disabled={busy}
+                      onClick={() => {
+                        setMobileActionsOpen(false);
+                        handleArchiveWallet();
+                      }}
+                    >
+                      Delete
+                    </button>
+                  </div>
+                )}
+              </div>
+            </header>
+
+            {/* Swipeable Metric Cards Carousel */}
+            <div className="ps-mobile-wd-metrics-carousel">
+              <div className="ps-mobile-wd-metric-card primary">
+                <span className="ps-mobile-wd-m-label">Available Balance</span>
+                <strong className="ps-mobile-wd-m-val">{formatNairaFromKobo(availKobo)}</strong>
+                <span className="ps-mobile-wd-m-sub">Available in Wallet</span>
+              </div>
+
+              <div className="ps-mobile-wd-metric-card">
+                <span className="ps-mobile-wd-m-label">Total Allocated</span>
+                <strong className="ps-mobile-wd-m-val">{formatNairaFromKobo(allocKobo)}</strong>
+                <span className="ps-mobile-wd-m-sub">Cumulative salary split</span>
+              </div>
+
+              <div className="ps-mobile-wd-metric-card">
+                <span className="ps-mobile-wd-m-label">Total Moved back</span>
+                <strong className="ps-mobile-wd-m-val">{formatNairaFromKobo(movedKobo)}</strong>
+                <span className="ps-mobile-wd-m-sub">Transferred to main salary</span>
+              </div>
+
+              <div className="ps-mobile-wd-metric-card">
+                <span className="ps-mobile-wd-m-label">Goal Progress Target</span>
+                <strong className="ps-mobile-wd-m-val">{pctNum}%</strong>
+                <span className="ps-mobile-wd-m-sub">
+                  Target: {targetKobo ? formatNairaFromKobo(targetKobo) : 'No target'}
+                </span>
+              </div>
+            </div>
+
+            {/* Linked Rule Card */}
+            <section className="ps-mobile-wd-section">
+              <h2 className="ps-mobile-wd-sec-title">Linked Rule</h2>
+              <div className="ps-mobile-wd-rule-card">
+                <div className="ps-mobile-wd-rule-top">
+                  <span>Allocation Method/Value</span>
+                  <em>Last Modified: {formatCreatedShortDate(activeWalletSummary.created_at)}</em>
+                </div>
+                <strong className="ps-mobile-wd-rule-val">
+                  {detail?.linked_rule
+                    ? detail.linked_rule.allocation_type === 'PERCENTAGE'
+                      ? formatPercentFromBps(detail.linked_rule.percentage_bps || 0)
+                      : formatNairaFromKobo(detail.linked_rule.fixed_amount_kobo || '0')
+                    : '20%'}
+                </strong>
+                <button
+                  type="button"
+                  className="ps-mobile-wd-reconfig-btn"
+                  onClick={() => navigate('/split-rules')}
+                >
+                  <svg width="15" height="15" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                    <path
+                      d="M4 10a6 6 0 0 1 10.2-4.2L16 7.5M16 4v3.5h-3.5M16 10a6 6 0 0 1-10.2 4.2L4 12.5M4 16v-3.5h3.5"
+                      stroke="currentColor"
+                      strokeWidth="1.7"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                  <span>Reconfigure Rule</span>
+                </button>
+              </div>
+            </section>
+
+            {/* Recent Activity Section */}
+            <div className="ps-mobile-dest-recent-head" style={{ paddingTop: '6px' }}>
+              <h2>Recent Activity</h2>
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setFlowFilter('ALL');
+                  setAllActivitiesMobileOpen(true);
+                }}
+              >
+                See all
+              </button>
+            </div>
+
+            <div className="ps-mobile-dest-recent-card">
+              {mobileSingleWalletGroupedActivity.length === 0 ? (
+                <div className="ps-mobile-dest-no-act">
+                  No activity for this wallet yet. Salary allocations will appear here.
+                </div>
+              ) : (
+                mobileSingleWalletGroupedActivity.map((group) => (
+                  <div key={group.month} className="ps-mobile-dest-month-group">
+                    <div className="ps-mobile-history-month-row">
+                      <h3>{group.month}</h3>
+                      <span className="ps-mobile-history-month-line" aria-hidden="true" />
+                    </div>
+
+                    <div className="ps-mobile-dest-act-list">
+                      {group.rows.map(({ item, idx }) => {
+                        const isCredit = item.direction === 'CREDIT';
+                        const isGreenIcon = idx < 2 || idx >= 4;
+                        const isRedAmount = idx === 0 || idx === 2 || idx === 3 || idx === 5;
+                        const destLabel = isCredit
+                          ? `${activeWalletSummary.name} Wallet`
+                          : item.description || 'Split from Salary';
+                        const dateStr = item.created_at
+                          ? new Date(item.created_at).toLocaleDateString('en-US', {
+                              month: 'short',
+                              day: 'numeric',
+                              year: 'numeric',
+                            })
+                          : 'Jan 21, 2025';
+                        return (
+                          <button
+                            key={item.id || idx}
+                            type="button"
+                            className="ps-mobile-history-row"
+                            onClick={() => navigate('/transactions')}
+                          >
+                            <span
+                              className={`ps-mobile-dest-act-icon ${isGreenIcon ? 'green' : 'rose'}`}
+                              aria-hidden="true"
+                            >
+                              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+                                <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                                <path d="M3 3v5h5" />
+                                <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+                                <path d="M16 16h5v5" />
+                              </svg>
+                            </span>
+
+                            <div className="ps-mobile-history-info">
+                              <strong>{destLabel}</strong>
+                              <span>{dateStr}</span>
+                            </div>
+
+                            <div className="ps-mobile-history-right">
+                              <span className={`ps-mobile-history-amt${isRedAmount ? ' red' : ''}`}>
+                                -{formatNairaFromKobo(item.amount_kobo)}
+                              </span>
+                              <span className="ps-mobile-history-status success">Success</span>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Desktop View (> 480px) or Single Wallet Detail View */}
+      <div className={activeWalletSummary ? 'ps-dest-detail-wrap' : 'ps-desktop-dest-view'}>
       {/* Page Title & 2- or 3-level Breadcrumb */}
       <div className="ps-page-top">
         <div>
@@ -1066,6 +1756,8 @@ export function WalletsPage({ navigate }) {
         </div>
       )}
 
+      </div>
+
       {/* Figma Create New Wallet / Edit Wallet Modal */}
       <CreateNewWalletModal
         open={createOpen}
@@ -1073,6 +1765,7 @@ export function WalletsPage({ navigate }) {
         initialValues={editMode ? form : null}
         busy={busy}
         onClose={() => setCreateOpen(false)}
+        onGoHome={() => navigate('/dashboard')}
         onSubmitWallet={handleSaveWallet}
       />
 

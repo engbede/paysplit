@@ -19,12 +19,40 @@ import {
 } from './pages/auth/AuthPages';
 import { BeneficiariesPage } from './pages/beneficiaries/BeneficiariesPage';
 import { DashboardPage } from './pages/dashboard/DashboardPage';
+import { NotificationsPage } from './pages/notifications/NotificationsPage';
 import { LandingPage } from './pages/landing/LandingPage';
 import { KycOnboardingPage } from './pages/onboarding/KycOnboardingPage';
+import { SetupChecklistPage } from './pages/onboarding/SetupChecklistPage';
 import { SettingsPage } from './pages/settings/SettingsPage';
 import { SplitRulesPage } from './pages/split-rules/SplitRulesPage';
 import { TransactionsPage } from './pages/transactions/TransactionsPage';
 import { WalletsPage } from './pages/wallets/WalletsPage';
+
+function MobileSplashScreen() {
+  return (
+    <div className="ps-mobile-splash" role="status" aria-label="Loading PaySplit">
+      <svg
+        className="ps-mobile-splash-mark"
+        width="68"
+        height="68"
+        viewBox="0 0 68 68"
+        fill="none"
+        aria-hidden="true"
+      >
+        <path
+          d="M23.5 11H44.5L57 23.5V44.5L44.5 57H23.5L11 44.5V23.5L23.5 11Z"
+          fill="#FFFFFF"
+        />
+        <path
+          d="M12 56L56 12"
+          stroke="#2094F3"
+          strokeWidth="5.2"
+          strokeLinecap="round"
+        />
+      </svg>
+    </div>
+  );
+}
 
 function RouterShell() {
   const { user, adminSession, initializing } = useAuth();
@@ -47,11 +75,14 @@ function RouterShell() {
     return () => window.removeEventListener('popstate', onPop);
   }, []);
 
-  if (initializing) {
+  if (initializing || pathname === '/splash') {
     return (
-      <div className="auth-page">
-        <LoadingBlock label="Restoring PaySplit session..." />
-      </div>
+      <>
+        <MobileSplashScreen />
+        <div className="auth-page ps-desktop-init-fallback">
+          <LoadingBlock label="Restoring PaySplit session..." />
+        </div>
+      </>
     );
   }
 
@@ -108,6 +139,12 @@ function RouterShell() {
   if (pathname.startsWith('/onboarding/kyc')) {
     page = <KycOnboardingPage navigate={navigate} />;
     pageTitle = 'Dashboard / Onboarding';
+  } else if (pathname.startsWith('/onboarding/setup')) {
+    page = <SetupChecklistPage navigate={navigate} />;
+    pageTitle = 'Setup Checklist';
+  } else if (pathname.startsWith('/notifications')) {
+    page = <NotificationsPage navigate={navigate} />;
+    pageTitle = 'Notifications';
   } else if (pathname.startsWith('/wallets')) {
     page = <WalletsPage navigate={navigate} />;
     pageTitle = 'Savings Wallets';

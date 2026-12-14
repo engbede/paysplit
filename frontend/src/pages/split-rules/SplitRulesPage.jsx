@@ -59,6 +59,8 @@ export function SplitRulesPage({ navigate }) {
   // Create / Edit modal
   const [modalOpen, setModalOpen] = useState(false);
   const [editingRule, setEditingRule] = useState(null);
+  const [mobilePickerType, setMobilePickerType] = useState(null); // 'WALLET' | 'BENEFICIARY' | null
+  const [ruleCreatedSuccess, setRuleCreatedSuccess] = useState(false);
   const [form, setForm] = useState({
     name: '',
     target_type: 'WALLET',
@@ -96,6 +98,8 @@ export function SplitRulesPage({ navigate }) {
 
   const openCreate = () => {
     setEditingRule(null);
+    setMobilePickerType(null);
+    setRuleCreatedSuccess(false);
     const firstWallet = wallets[0]?.id || '';
     const firstBen = beneficiaries[0]?.id || '';
     const targetType = firstWallet ? 'WALLET' : 'BENEFICIARY';
@@ -113,6 +117,8 @@ export function SplitRulesPage({ navigate }) {
 
   const openEditRule = (rule) => {
     setEditingRule(rule);
+    setMobilePickerType(null);
+    setRuleCreatedSuccess(false);
     setForm({
       name: rule.name || '',
       target_type: rule.target_type || 'WALLET',
@@ -160,7 +166,14 @@ export function SplitRulesPage({ navigate }) {
           setNotice('Split rule saved as Draft. Complete KYC to activate automated execution.');
         }
       }
-      setModalOpen(false);
+      const showMobileSuccess =
+        typeof window !== 'undefined' && window.innerWidth <= 480 && !editingRule;
+      if (showMobileSuccess) {
+        setMobilePickerType(null);
+        setRuleCreatedSuccess(true);
+      } else {
+        setModalOpen(false);
+      }
       await loadAll();
     } catch (err) {
       setError(err);
@@ -766,8 +779,35 @@ export function SplitRulesPage({ navigate }) {
                 <label htmlFor="rule-dest">
                   {form.target_type === 'WALLET' ? 'Select Wallet *' : 'Select Beneficiary *'}
                 </label>
+
+                {/* Mobile Bottom-Sheet Picker Trigger (<= 480px) */}
+                <button
+                  type="button"
+                  className="ps-mobile-sr-picker-trigger"
+                  onClick={() => setMobilePickerType(form.target_type)}
+                >
+                  <span>
+                    {(() => {
+                      if (!form.destination_id) {
+                        return form.target_type === 'WALLET'
+                          ? 'Choose Wallet'
+                          : 'Choose Beneficiary';
+                      }
+                      if (form.target_type === 'WALLET') {
+                        const w = walletMap[form.destination_id];
+                        return w ? w.name : 'Choose Wallet';
+                      }
+                      const b = benMap[form.destination_id];
+                      return b ? b.account_name || b.name : 'Choose Beneficiary';
+                    })()}
+                  </span>
+                  <span aria-hidden="true">&#8964;</span>
+                </button>
+
+                {/* Desktop Native Select (> 480px) */}
                 <select
                   id="rule-dest"
+                  className="ps-desktop-sr-select"
                   required
                   value={form.destination_id}
                   onChange={(e) => setForm({ ...form, destination_id: e.target.value })}
@@ -841,6 +881,185 @@ export function SplitRulesPage({ navigate }) {
                     : 'Activate Split Rule'}
               </button>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Mobile Overlay: Choose Beneficiary / Choose Wallet Picker Sheet (Screenshot 161320 Left & Center) */}
+      {modalOpen && mobilePickerType && (
+        <div
+          className="ps-create-wallet-backdrop ps-sr-subsheet-backdrop"
+          role="presentation"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setMobilePickerType(null);
+          }}
+        >
+          <div
+            className="ps-create-wallet-card ps-sr-picker-sheet fade-in"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="sr-picker-sheet-title"
+          >
+            <div className="ps-create-wallet-wave" aria-hidden="true" />
+            <button
+              type="button"
+              className="ps-create-wallet-close"
+              aria-label="Close picker"
+              onClick={() => setMobilePickerType(null)}
+            >
+              &times;
+            </button>
+
+            <h2 id="sr-picker-sheet-title" className="ps-sr-picker-title">
+              {mobilePickerType === 'BENEFICIARY' ? 'Choose Beneficiary' : 'Choose Wallet'}
+            </h2>
+            <p className="ps-sr-picker-sub">
+              {mobilePickerType === 'BENEFICIARY'
+                ? 'Select the beneficiary you want to add to the split rule'
+                : 'Select the wallet you want to add to the split rule'}
+            </p>
+
+            <div className="ps-sr-picker-list">
+              {mobilePickerType === 'BENEFICIARY' ? (
+                beneficiaries.length === 0 ? (
+                  <p className="ps-sr-picker-empty">
+                    No beneficiaries saved yet. Add a beneficiary first.
+                  </p>
+                ) : (
+                  beneficiaries.map((b) => {
+                    const selected = form.destination_id === b.id;
+                    return (
+                      <button
+                        key={b.id}
+                        type="button"
+                        className={`ps-sr-picker-item${selected ? ' selected' : ''}`}
+                        onClick={() => {
+                          setForm({ ...form, target_type: 'BENEFICIARY', destination_id: b.id });
+                          setMobilePickerType(null);
+                        }}
+                      >
+                        <div className="ps-sr-picker-ben-info">
+                          <strong>{b.account_name || b.name}</strong>
+                          <span>{b.bank_name || 'Bank'}</span>
+                        </div>
+                        <span className="ps-sr-picker-chev" aria-hidden="true">
+                          &rsaquo;
+                        </span>
+                      </button>
+                    );
+                  })
+                )
+              ) : wallets.length === 0 ? (
+                <p className="ps-sr-picker-empty">
+                  No wallets created yet. Create a wallet first.
+                </p>
+              ) : (
+                wallets.map((w, idx) => {
+                  const selected = form.destination_id === w.id;
+                  let swatchColor = ['#16A34A', '#B91C1C', '#289CF4', '#F97316'][idx % 4];
+                  try {
+                    const colorMap = JSON.parse(localStorage.getItem('paysplit_wallet_colors') || '{}');
+                    const cId = colorMap[w.id];
+                    if (cId === 'green') swatchColor = '#16A34A';
+                    else if (cId === 'red' || cId === 'rose') swatchColor = '#B91C1C';
+                    else if (cId === 'blue') swatchColor = '#289CF4';
+                    else if (cId === 'orange') swatchColor = '#F97316';
+                    else if (cId === 'purple') swatchColor = '#9333EA';
+                  } catch {
+                    // ignore storage errors
+                  }
+                  return (
+                    <button
+                      key={w.id}
+                      type="button"
+                      className={`ps-sr-picker-item wallet${selected ? ' selected' : ''}`}
+                      onClick={() => {
+                        setForm({ ...form, target_type: 'WALLET', destination_id: w.id });
+                        setMobilePickerType(null);
+                      }}
+                    >
+                      <div className="ps-sr-picker-wallet-left">
+                        <span
+                          className="ps-sr-picker-swatch"
+                          style={{ backgroundColor: swatchColor }}
+                          aria-hidden="true"
+                        />
+                        <strong>{w.name}</strong>
+                      </div>
+                      <span className="ps-sr-picker-chev" aria-hidden="true">
+                        &rsaquo;
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Mobile Overlay: Split Rule Created Success Sheet (Screenshot 161320 Right) */}
+      {modalOpen && ruleCreatedSuccess && (
+        <div
+          className="ps-create-wallet-backdrop ps-sr-subsheet-backdrop"
+          role="presentation"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setRuleCreatedSuccess(false);
+              setModalOpen(false);
+            }
+          }}
+        >
+          <div
+            className="ps-create-wallet-card ps-wallet-success-sheet fade-in"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="split-rule-created-title"
+          >
+            <div className="ps-wallet-success-sunburst" aria-hidden="true">
+              <div className="ps-wallet-success-badge">
+                <svg width="30" height="30" viewBox="0 0 24 24" fill="none">
+                  <path
+                    d="M5 13l4 4L19 7"
+                    stroke="#FFFFFF"
+                    strokeWidth="3.2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </div>
+            </div>
+
+            <h2 id="split-rule-created-title" className="ps-wallet-success-title">
+              Split Rule Created
+            </h2>
+            <p className="ps-wallet-success-sub">
+              Your split rule has been created successfully!
+            </p>
+
+            <div className="ps-create-wallet-actions">
+              <button
+                type="button"
+                className="ps-cw-btn-save"
+                onClick={() => {
+                  setRuleCreatedSuccess(false);
+                  setModalOpen(false);
+                }}
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                className="ps-cw-btn-rule"
+                onClick={() => {
+                  setRuleCreatedSuccess(false);
+                  setModalOpen(false);
+                  navigate('/dashboard');
+                }}
+              >
+                Go Home
+              </button>
+            </div>
           </div>
         </div>
       )}

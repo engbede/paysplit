@@ -57,6 +57,9 @@ export function LoginModalContent({ navigate, onSuccess }) {
     try {
       const idClean = email.trim();
       const me = await loginCustomer({ identifier: idClean, email: idClean, password });
+      if (typeof window !== 'undefined' && me?.first_name) {
+        localStorage.setItem('paysplit_last_first_name', me.first_name);
+      }
       if (onSuccess) {
         onSuccess(me);
       } else {
@@ -90,7 +93,7 @@ export function LoginModalContent({ navigate, onSuccess }) {
 
       <form onSubmit={handleSubmit} className="auth-modal-form">
         <div className="auth-modal-field">
-          <label htmlFor="login-email">Email or phone number</label>
+          <label htmlFor="login-email">Email</label>
           <input
             id="login-email"
             type="text"
@@ -98,7 +101,7 @@ export function LoginModalContent({ navigate, onSuccess }) {
             required
             value={email}
             onChange={(e) => setEmail(e.target.value)}
-            placeholder="Enter your email/phone number"
+            placeholder="Enter your email"
           />
         </div>
 
@@ -146,9 +149,46 @@ export function LoginModalContent({ navigate, onSuccess }) {
         </div>
 
         <button type="submit" className="auth-confirm-btn" disabled={loading}>
-          {loading ? 'Signing in...' : 'Confirm'}
+          {loading ? 'Signing in...' : 'Login'}
         </button>
       </form>
+
+      <div className="auth-biometric-box">
+        <button
+          type="button"
+          className="auth-biometric-btn"
+          aria-label="Sign in with biometrics"
+          title="Biometric quick sign-in"
+          onClick={() => setError({ message: 'Enter your password once on this device to enable biometric sign-in.' })}
+        >
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" />
+            <path d="M9 10v.01M15 10v.01M9.5 15a3.5 3.5 0 0 0 5 0" />
+          </svg>
+        </button>
+      </div>
+
+      <p className="auth-switch-account-note">
+        <span>
+          {`Not ${
+            (typeof window !== 'undefined' && localStorage.getItem('paysplit_last_first_name')) ||
+            'Progress'
+          }? `}
+        </span>
+        <button
+          type="button"
+          className="auth-inline-blue-link"
+          onClick={() => {
+            if (typeof window !== 'undefined') {
+              localStorage.removeItem('paysplit_last_first_name');
+            }
+            setEmail('');
+            setPassword('');
+          }}
+        >
+          Switch Account
+        </button>
+      </p>
 
       <p className="auth-modal-signup-note">
         <span>Don&apos;t have an account? </span>
@@ -228,7 +268,7 @@ export function SignupModalContent({ onRegistered, onSwitchLogin }) {
             <input
               id="reg-first"
               required
-              placeholder="Enter first name"
+              placeholder="e.g John"
               value={form.first_name}
               onChange={(e) => setForm({ ...form, first_name: e.target.value })}
             />
@@ -238,7 +278,7 @@ export function SignupModalContent({ onRegistered, onSwitchLogin }) {
             <input
               id="reg-last"
               required
-              placeholder="Enter last name"
+              placeholder="e.g John"
               value={form.last_name}
               onChange={(e) => setForm({ ...form, last_name: e.target.value })}
             />
@@ -246,13 +286,13 @@ export function SignupModalContent({ onRegistered, onSwitchLogin }) {
         </div>
 
         <div className="auth-modal-field">
-          <label htmlFor="reg-email">Email or phone number</label>
+          <label htmlFor="reg-email">Email Address</label>
           <input
             id="reg-email"
             type="text"
             autoComplete="username"
             required
-            placeholder="Enter your email/phone number"
+            placeholder="e.g John@gmail.com"
             value={form.email}
             onChange={(e) => setForm({ ...form, email: e.target.value })}
           />
@@ -325,7 +365,7 @@ export function SignupModalContent({ onRegistered, onSwitchLogin }) {
         </div>
 
         <button type="submit" className="auth-confirm-btn" disabled={loading}>
-          {loading ? 'Creating account...' : 'Confirm'}
+          {loading ? 'Creating account...' : 'Sign Up'}
         </button>
       </form>
 
@@ -538,17 +578,16 @@ export function EmailOtpModalContent({
             onClick={handleResend}
             disabled={loading || cooldown > 0}
           >
-            {cooldown > 0 ? `Resend code (${cooldown}s)` : 'Resend code'}
+            {cooldown > 0 ? `Click to resend (${cooldown}s)` : 'Click to resend.'}
           </button>
         </p>
 
         <button
           type="submit"
-          className="auth-confirm-btn auth-confirm-btn-inline"
+          className="auth-confirm-btn"
           disabled={loading}
         >
-          <span>{loading ? 'Verifying...' : 'Verify Account'}</span>
-          {!loading && <ArrowRightIcon />}
+          {loading ? 'Verifying...' : 'Verify Email'}
         </button>
       </form>
     </div>
@@ -590,7 +629,7 @@ export function WelcomeOnboardingContent({
         {firstName ? `Welcome to PaySplit, ${firstName}` : 'Welcome to PaySplit'}
       </h1>
       <p className="auth-welcome-subtitle">
-        Your account and security credentials are confirmed. Let&apos;s personalise your profile and set up your salary partitions in under 3 minutes.
+        Your account has been created successfully. Let&apos;s personalise your profile and set up your salary partitions in under 3 minutes.
       </p>
 
       <div className="auth-welcome-steps">
@@ -638,6 +677,7 @@ function AuthModalShell({
   title,
   subtitle,
   onClose,
+  topSlot = null,
   cardClassName = '',
   hideHeader = false,
   children,
@@ -654,6 +694,7 @@ function AuthModalShell({
         aria-modal="true"
         aria-labelledby={titleId}
       >
+        {topSlot}
         {!hideHeader && (
           <>
             <button
@@ -686,8 +727,22 @@ export function LoginPage({ navigate }) {
     <AuthModalShell
       titleId="login-modal-title"
       title="Welcome back!"
-      subtitle="Please enter your details, to log in to your account"
+      subtitle="Enter your details, to log in to your account"
       onClose={() => navigate('/')}
+      topSlot={
+        <div className="auth-mobile-topbar right-only">
+          <span>
+            Don&apos;t have an account?{' '}
+            <button
+              type="button"
+              className="auth-inline-blue-link"
+              onClick={() => navigate('/register')}
+            >
+              Sign Up
+            </button>
+          </span>
+        </div>
+      }
     >
       <LoginModalContent navigate={navigate} />
     </AuthModalShell>
@@ -695,46 +750,105 @@ export function LoginPage({ navigate }) {
 }
 
 export function RegisterPage({ navigate }) {
-  const [step, setStep] = useState('signup'); // 'signup' | 'otp'
+  const [step, setStep] = useState('signup'); // 'signup' | 'otp' | 'welcome'
   const [email, setEmail] = useState('');
+  const [firstName, setFirstName] = useState('');
   const [regChannel, setRegChannel] = useState('email');
   const [sandboxOtp, setSandboxOtp] = useState('');
 
   const isPhone = regChannel === 'phone';
   const title =
     step === 'signup'
-      ? 'Create an account'
+      ? 'Create Account'
       : isPhone
         ? 'Please check your phone'
-        : 'Please check your email';
+        : 'Check Your Email';
   const subtitle =
     step === 'signup'
-      ? 'Enter your email or phone number to create account'
-      : `We sent a 6-digit verification code to ${email || (isPhone ? 'your phone' : 'your email')}`;
+      ? 'Enter your details, to create your account'
+      : (
+          <>
+            We have sent 6 digits code to{' '}
+            <span className="auth-inline-blue-link">
+              {email || (isPhone ? 'your phone' : 'your email')}
+            </span>
+          </>
+        );
+
+  const handleBack = () => {
+    if (step === 'otp') {
+      setStep('signup');
+    } else {
+      navigate('/login');
+    }
+  };
 
   return (
     <AuthModalShell
       titleId="register-modal-title"
       title={title}
       subtitle={subtitle}
+      hideHeader={step === 'welcome'}
+      cardClassName={step === 'welcome' ? 'auth-welcome-card-shell' : ''}
       onClose={() => navigate('/')}
+      topSlot={
+        step !== 'welcome' ? (
+          <div className="auth-mobile-topbar">
+            <button
+              type="button"
+              className="auth-mobile-back-btn"
+              aria-label="Go back"
+              onClick={handleBack}
+            >
+              &larr;
+            </button>
+            {step === 'signup' && (
+              <span>
+                Already have an account?{' '}
+                <button
+                  type="button"
+                  className="auth-inline-blue-link"
+                  onClick={() => navigate('/login')}
+                >
+                  Login
+                </button>
+              </span>
+            )}
+          </div>
+        ) : null
+      }
     >
-      {step === 'signup' ? (
+      {step === 'signup' && (
         <SignupModalContent
-          onRegistered={(regIdentifier, _firstName, regRes) => {
+          onRegistered={(regIdentifier, regFirstName, regRes) => {
             setEmail(regIdentifier);
+            setFirstName(regFirstName || '');
+            if (typeof window !== 'undefined' && regFirstName) {
+              localStorage.setItem('paysplit_last_first_name', regFirstName);
+            }
             setRegChannel(regRes?.channel || (regIdentifier.includes('@') ? 'email' : 'phone'));
             setSandboxOtp(regRes?.sandbox_otp || '');
             setStep('otp');
           }}
           onSwitchLogin={() => navigate('/login')}
         />
-      ) : (
+      )}
+
+      {step === 'otp' && (
         <EmailOtpModalContent
           initialEmail={email}
           initialCooldown={60}
           initialSandboxOtp={sandboxOtp}
-          onVerified={() => navigate(isPhone ? '/login?verified=1&channel=phone' : '/login?verified=1')}
+          onVerified={() => setStep('welcome')}
+        />
+      )}
+
+      {step === 'welcome' && (
+        <WelcomeOnboardingContent
+          firstName={firstName}
+          titleId="register-welcome-title"
+          onDashboard={() => navigate('/login?verified=1')}
+          onContinueKyc={() => navigate('/onboarding/kyc')}
         />
       )}
     </AuthModalShell>
@@ -767,21 +881,93 @@ export function VerifyEmailPage({ navigate }) {
 export function ForgotPasswordPage({ navigate }) {
   const initialToken =
     typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('token') || '' : '';
+  const [step, setStep] = useState(initialToken ? 'reset' : 'request'); // 'request' | 'otp' | 'reset'
   const [email, setEmail] = useState('');
+  const [otpDigits, setOtpDigits] = useState(['', '', '', '', '', '']);
   const [token, setToken] = useState(initialToken);
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [showNewPw, setShowNewPw] = useState(false);
+  const [showConfirmPw, setShowConfirmPw] = useState(false);
+  const [cooldown, setCooldown] = useState(0);
   const [loading, setLoading] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
   const [error, setError] = useState(null);
+  const otpRefs = useRef([]);
+
+  useEffect(() => {
+    if (cooldown <= 0) return undefined;
+    const t = setInterval(() => setCooldown((c) => (c > 0 ? c - 1 : 0)), 1000);
+    return () => clearInterval(t);
+  }, [cooldown]);
 
   const handleRequest = async (e) => {
     e.preventDefault();
     setError(null);
+    setStatusMsg('');
     setLoading(true);
     try {
-      await authService.forgotPassword(email.trim());
-      setStatusMsg('If an account matches that email, a password reset link has been sent.');
+      const res = await authService.forgotPassword(email.trim());
+      if (res?.reset_token) {
+        setToken(res.reset_token);
+      }
+      setCooldown(60);
+      setStep('otp');
+    } catch (err) {
+      setError(err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleOtpChange = (idx, val) => {
+    const clean = val.replace(/\D/g, '').slice(-1);
+    const next = [...otpDigits];
+    next[idx] = clean;
+    setOtpDigits(next);
+    if (clean && idx < 5) {
+      otpRefs.current[idx + 1]?.focus();
+    }
+  };
+
+  const handleOtpKeyDown = (idx, e) => {
+    if (e.key === 'Backspace' && !otpDigits[idx] && idx > 0) {
+      otpRefs.current[idx - 1]?.focus();
+    }
+  };
+
+  const handleOtpPaste = (e) => {
+    const pasted = e.clipboardData.getData('text').replace(/\D/g, '').slice(0, 6);
+    if (!pasted) return;
+    e.preventDefault();
+    const chars = pasted.split('');
+    setOtpDigits([0, 1, 2, 3, 4, 5].map((i) => chars[i] || ''));
+    otpRefs.current[Math.min(5, Math.max(0, chars.length - 1))]?.focus();
+  };
+
+  const handleVerifyCode = (e) => {
+    e.preventDefault();
+    setError(null);
+    const code = otpDigits.join('');
+    if (!/^\d{6}$/.test(code)) {
+      setError({ message: 'Please enter the 6-digit code sent to your email.' });
+      return;
+    }
+    if (!token) {
+      setToken(code);
+    }
+    setStep('reset');
+  };
+
+  const handleResendCode = async () => {
+    if (cooldown > 0 || loading) return;
+    setError(null);
+    setLoading(true);
+    try {
+      const res = await authService.forgotPassword(email.trim());
+      if (res?.reset_token) setToken(res.reset_token);
+      setCooldown(60);
+      setStatusMsg(`A new 6-digit code was sent to ${email.trim()}.`);
     } catch (err) {
       setError(err);
     } finally {
@@ -799,11 +985,11 @@ export function ForgotPasswordPage({ navigate }) {
     setLoading(true);
     try {
       await authService.resetPassword({
-        token: token.trim(),
+        token: (token || otpDigits.join('')).trim(),
         new_password: newPassword,
         confirm_password: confirmPassword,
       });
-      setStatusMsg('Password updated cleanly. You can now sign in with your new password.');
+      navigate('/login');
     } catch (err) {
       setError(err);
     } finally {
@@ -811,12 +997,55 @@ export function ForgotPasswordPage({ navigate }) {
     }
   };
 
+  const handleBack = () => {
+    setError(null);
+    setStatusMsg('');
+    if (step === 'reset') {
+      setStep('otp');
+    } else if (step === 'otp') {
+      setStep('request');
+    } else {
+      navigate('/login');
+    }
+  };
+
+  const title =
+    step === 'request'
+      ? 'Forgot Password'
+      : step === 'otp'
+        ? 'Check Your Email'
+        : 'Reset Password';
+
+  const subtitle =
+    step === 'request'
+      ? 'Enter your registered email to reset password'
+      : step === 'otp'
+        ? (
+            <>
+              We have sent 6 digits code to{' '}
+              <span className="auth-inline-blue-link">{email || 'your email'}</span>
+            </>
+          )
+        : 'Kindly Enter your new Password';
+
   return (
     <AuthModalShell
       titleId="forgot-modal-title"
-      title="Reset password"
-      subtitle="Request a password reset token or set a new password"
-      onClose={() => navigate('/')}
+      title={title}
+      subtitle={subtitle}
+      onClose={() => navigate('/login')}
+      topSlot={
+        <div className="auth-mobile-topbar">
+          <button
+            type="button"
+            className="auth-mobile-back-btn"
+            aria-label="Go back"
+            onClick={handleBack}
+          >
+            &larr;
+          </button>
+        </div>
+      }
     >
       <div className="auth-modal-form-wrap">
         <ApiAlert error={error} />
@@ -826,77 +1055,127 @@ export function ForgotPasswordPage({ navigate }) {
           </div>
         )}
 
-        <form onSubmit={handleRequest} className="auth-modal-form">
-          <div className="auth-modal-field">
-            <label htmlFor="fp-email">Request reset link for email</label>
-            <input
-              id="fp-email"
-              type="email"
-              required
-              placeholder="Enter your email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-            />
-          </div>
-          <UiButton type="submit" variant="outline" disabled={loading}>
-            Send Reset Link
-          </UiButton>
-        </form>
+        {step === 'request' && (
+          <form onSubmit={handleRequest} className="auth-modal-form">
+            <div className="auth-modal-field">
+              <label htmlFor="fp-email">Email</label>
+              <input
+                id="fp-email"
+                type="email"
+                autoComplete="email"
+                required
+                placeholder="Enter your email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+              />
+            </div>
 
-        <form onSubmit={handleReset} className="auth-modal-form">
-          <div className="auth-modal-field">
-            <label htmlFor="rp-token">Reset token</label>
-            <input
-              id="rp-token"
-              required
-              placeholder="Paste reset token"
-              value={token}
-              onChange={(e) => setToken(e.target.value)}
-            />
-          </div>
-          <div className="auth-modal-field">
-            <label htmlFor="rp-new">New password</label>
-            <input
-              id="rp-new"
-              type="password"
-              minLength={8}
-              required
-              placeholder="Min 8 characters"
-              value={newPassword}
-              onChange={(e) => setNewPassword(e.target.value)}
-            />
-          </div>
-          <div className="auth-modal-field">
-            <label htmlFor="rp-confirm">Confirm new password</label>
-            <input
-              id="rp-confirm"
-              type="password"
-              minLength={8}
-              required
-              placeholder="Re-enter new password"
-              value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
-            />
-          </div>
-          <button type="submit" className="auth-confirm-btn" disabled={loading}>
-            {loading ? 'Updating...' : 'Complete Password Reset'}
-          </button>
-        </form>
+            <button type="submit" className="auth-confirm-btn" disabled={loading}>
+              {loading ? 'Sending code...' : 'Continue'}
+            </button>
+          </form>
+        )}
 
-        <p className="auth-modal-signup-note">
-          <button
-            type="button"
-            className="auth-inline-blue-link auth-inline-underline"
-            onClick={() => navigate('/login')}
-          >
-            Back to Login
-          </button>
-        </p>
+        {step === 'otp' && (
+          <form onSubmit={handleVerifyCode} className="auth-modal-form">
+            <div className="otp-grid auth-otp-grid" onPaste={handleOtpPaste}>
+              {otpDigits.map((d, idx) => (
+                <input
+                  key={idx}
+                  ref={(el) => {
+                    otpRefs.current[idx] = el;
+                  }}
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  autoComplete={idx === 0 ? 'one-time-code' : 'off'}
+                  maxLength={1}
+                  aria-label={`Reset code digit ${idx + 1}`}
+                  className="otp-box"
+                  value={d}
+                  onChange={(e) => handleOtpChange(idx, e.target.value)}
+                  onKeyDown={(e) => handleOtpKeyDown(idx, e)}
+                />
+              ))}
+            </div>
+
+            <p className="auth-otp-resend-note">
+              <span>Didn&apos;t get a code? </span>
+              <button
+                type="button"
+                className="auth-otp-resend-link"
+                onClick={handleResendCode}
+                disabled={loading || cooldown > 0}
+              >
+                {cooldown > 0 ? `Click to resend (${cooldown}s)` : 'Click to resend.'}
+              </button>
+            </p>
+
+            <button type="submit" className="auth-confirm-btn" disabled={loading}>
+              Verify Email
+            </button>
+          </form>
+        )}
+
+        {step === 'reset' && (
+          <form onSubmit={handleReset} className="auth-modal-form">
+            <div className="auth-modal-field">
+              <label htmlFor="rp-new">Password</label>
+              <div className="password-input-wrap">
+                <input
+                  id="rp-new"
+                  type={showNewPw ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  minLength={8}
+                  required
+                  placeholder="Enter new password"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="password-eye-btn auth-password-eye-btn"
+                  aria-label={showNewPw ? 'Hide password' : 'Show password'}
+                  onClick={() => setShowNewPw((prev) => !prev)}
+                >
+                  {showNewPw ? <EyeOffIcon /> : <EyeIcon />}
+                </button>
+              </div>
+            </div>
+
+            <div className="auth-modal-field">
+              <label htmlFor="rp-confirm">Confirm Password</label>
+              <div className="password-input-wrap">
+                <input
+                  id="rp-confirm"
+                  type={showConfirmPw ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  minLength={8}
+                  required
+                  placeholder="Confirm new password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="password-eye-btn auth-password-eye-btn"
+                  aria-label={showConfirmPw ? 'Hide confirm password' : 'Show confirm password'}
+                  onClick={() => setShowConfirmPw((prev) => !prev)}
+                >
+                  {showConfirmPw ? <EyeOffIcon /> : <EyeIcon />}
+                </button>
+              </div>
+            </div>
+
+            <button type="submit" className="auth-confirm-btn" disabled={loading}>
+              {loading ? 'Resetting...' : 'Continue'}
+            </button>
+          </form>
+        )}
       </div>
     </AuthModalShell>
   );
 }
-
 export function AdminLoginPage({ navigate }) {
   const { loginAdmin, sessionExpiredReason, clearExpiredBanner } = useAuth();
   const [email, setEmail] = useState('');

@@ -87,7 +87,11 @@ export function DashboardPage({ navigate }) {
   const [runNowModalOpen, setRunNowModalOpen] = useState(false);
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [createWalletOpen, setCreateWalletOpen] = useState(false);
-  const [onboardingPopoverOpen, setOnboardingPopoverOpen] = useState(false);
+  const [onboardingPopoverOpen, setOnboardingPopoverOpen] = useState(() =>
+    typeof window !== 'undefined' && window.location.search.includes('setup=1')
+  );
+  const [notifDrawerOpen, setNotifDrawerOpen] = useState(false);
+  const [notifFilter, setNotifFilter] = useState('ALL');
   const [walletForm, setWalletForm] = useState({ name: '', category: 'Savings', target: '' });
   const [previewData, setPreviewData] = useState(null);
   const [runIdempotencyKey, setRunIdempotencyKey] = useState('');
@@ -148,7 +152,7 @@ export function DashboardPage({ navigate }) {
     }
   };
 
-  const handleCreateWalletSubmit = async (walletPayload, { goToRules = false } = {}) => {
+  const handleCreateWalletSubmit = async (walletPayload, { goToRules = false, keepOpenOnSuccess = false } = {}) => {
     setBusy(true);
     setError(null);
     try {
@@ -166,15 +170,19 @@ export function DashboardPage({ navigate }) {
           // ignore storage quota errors
         }
       }
-      setCreateWalletOpen(false);
+      if (!keepOpenOnSuccess) {
+        setCreateWalletOpen(false);
+      }
       if (goToRules) {
         navigate('/split-rules');
-        return;
+        return true;
       }
       setActionNotice('Goal wallet created.');
       await loadAll();
+      return true;
     } catch (err) {
       setError(err);
+      return false;
     } finally {
       setBusy(false);
     }
@@ -391,7 +399,7 @@ export function DashboardPage({ navigate }) {
     summary?.virtual_account && ((summary?.wallets || []).length > 0 || rulesList.length > 0)
   );
   const onboardingComplete = kycCompleted && setupCompleted;
-  const onboardingPct = onboardingComplete ? 100 : kycCompleted || setupCompleted ? 67 : 34;
+  const onboardingPct = onboardingComplete ? 100 : kycCompleted || setupCompleted ? 50 : 34;
   const firstName = user?.first_name || 'Member';
   const fullName = [user?.first_name, user?.last_name].filter(Boolean).join(' ') || firstName;
   const vaNumber = summary?.virtual_account?.account_number || '';
@@ -423,7 +431,7 @@ export function DashboardPage({ navigate }) {
   const activeNotif = displayNotifications[notifIndex % displayNotifications.length];
   const wallets = summary?.wallets || [];
 
-  // Donut ring geometry (Salary Remaining vs Allocated)
+  // Donut ring geometry (Spend Account Remainder vs Allocated)
   const ringRadius = 56;
   const ringCircumference = 2 * Math.PI * ringRadius;
   const allocatedFraction = Math.max(0, Math.min(1, (100 - metrics.leftPct) / 100));
@@ -436,8 +444,44 @@ export function DashboardPage({ navigate }) {
   );
   const activeBar = cashFlowBars[hoveredBarIdx] || cashFlowBars[cashFlowBars.length - 1];
 
+  const avatarUrl = user?.id ? localStorage.getItem(`paysplit_avatar_${user.id}`) : null;
+
   return (
     <div className="ps-figma-dash">
+      {/* Mobile-Only Top Greeting Bar (390x844 Figma Header) */}
+      <header className="ps-mobile-greet-bar">
+        <div className="ps-mobile-greet-left">
+          <button
+            type="button"
+            className="ps-mobile-avatar"
+            onClick={() => (window.innerWidth <= 480 ? navigate('/notifications') : setNotifDrawerOpen(true))}
+            aria-label="Open profile"
+          >
+            {avatarUrl ? <img src={avatarUrl} alt={firstName} /> : firstName.charAt(0).toUpperCase()}
+          </button>
+          <div>
+            <h1 className="ps-mobile-greet-title">Hello, {firstName}!</h1>
+            <p className="ps-mobile-greet-date">{formatHeroFullDate()}</p>
+          </div>
+        </div>
+        <button
+          type="button"
+          className="ps-mobile-bell-btn"
+          aria-label="Notifications"
+          onClick={() => (window.innerWidth <= 480 ? navigate('/notifications') : setNotifDrawerOpen(true))}
+        >
+          <svg width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <path
+              d="M5 14h10l-1.2-2.2V8.8a3.8 3.8 0 1 0-7.6 0v3L5 14Zm3.2 2.2a2 2 0 0 0 3.6 0"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        </button>
+      </header>
+
       {/* 1. Full-bleed Dark Hero Banner */}
       <section className="ps-hero-band" aria-label="Dashboard Hero">
         <div className="ps-hero-inner">
@@ -523,46 +567,6 @@ export function DashboardPage({ navigate }) {
       </section>
 
       {/* Figma Complete Onboarding Banner (replaces legacy KYC status: NOT_STARTED) */}
-      {!onboardingComplete && (
-        <section className="ps-onboard-banner-wrap" aria-label="Account setup prompt">
-          <div className="ps-onboard-banner">
-            <div className="ps-onboard-banner-left">
-              <div className="ps-onboard-id-badge" aria-hidden="true">
-                <svg width="26" height="26" viewBox="0 0 28 28" fill="none">
-                  <rect x="4" y="3" width="20" height="22" rx="4" fill="#DBEAFE" />
-                  <circle cx="14" cy="11" r="3.2" fill="#2B9AF3" />
-                  <path
-                    d="M9 18.2c0-2.1 2.2-3.5 5-3.5s5 1.4 5 3.5"
-                    stroke="#2B9AF3"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                  />
-                  <path d="M9 21.5h10" stroke="#93C5FD" strokeWidth="1.8" strokeLinecap="round" />
-                </svg>
-              </div>
-              <div>
-                <h2 className="ps-onboard-banner-title">
-                  <span>Complete</span> Onboarding
-                </h2>
-                <p className="ps-onboard-banner-sub">
-                  Verify your account to unlock splitting and get a dedicated account number
-                </p>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              className="ps-onboard-banner-btn"
-              onClick={() => setOnboardingPopoverOpen(true)}
-            >
-              <span>Complete Onboarding</span>
-              <span aria-hidden="true">&rarr;</span>
-            </button>
-          </div>
-        </section>
-      )}
-
-      {/* 2. Full-bleed 4-Column KPI Summary Strip */}
       <section className="ps-kpi-band" aria-label="Salary balance summary">
         <div className="ps-kpi-inner">
           {/* Primary Salary Account Balance */}
@@ -572,7 +576,9 @@ export function DashboardPage({ navigate }) {
               <span className="ps-kpi-primary-amount">
                 {hideBalance
                   ? '••••••••'
-                  : formatNairaFromKobo(summary?.salary_clearing_balance_kobo || '0')}
+                  : Number(summary?.salary_clearing_balance_kobo || 0) === 0
+                    ? '₦00'
+                    : formatNairaFromKobo(summary?.salary_clearing_balance_kobo || '0')}
               </span>
               <button
                 type="button"
@@ -591,27 +597,18 @@ export function DashboardPage({ navigate }) {
               {summary?.virtual_account ? (
                 <button
                   type="button"
-                  className="ps-kpi-link"
+                  className="ps-kpi-link ps-figma-underlined-link"
                   onClick={() => setAccountModalOpen(true)}
                 >
                   View Account Details
                 </button>
-              ) : user?.kyc_status === 'APPROVED' ? (
-                <button
-                  type="button"
-                  className="ps-kpi-link"
-                  disabled={busy}
-                  onClick={handleProvisionVA}
-                >
-                  Provision Account
-                </button>
               ) : (
                 <button
                   type="button"
-                  className="ps-kpi-link"
-                  onClick={() => navigate('/onboarding/kyc')}
+                  className="ps-kpi-link ps-figma-underlined-link"
+                  onClick={() => setOnboardingPopoverOpen(true)}
                 >
-                  Complete KYC
+                  View Account Details
                 </button>
               )}
             </div>
@@ -687,6 +684,68 @@ export function DashboardPage({ navigate }) {
           </button>
         </div>
       </section>
+
+      {/* 2. Full-bleed 4-Column KPI Summary Strip */}
+      {!onboardingComplete && (
+        <section className="ps-onboard-banner-wrap" aria-label="Account setup prompt">
+          <div className="ps-onboard-banner">
+            <div className="ps-onboard-banner-left">
+              <div className="ps-onboard-id-badge" aria-hidden="true">
+                <svg width="26" height="26" viewBox="0 0 28 28" fill="none">
+                  <rect x="4" y="3" width="20" height="22" rx="4" fill="#DBEAFE" />
+                  <circle cx="14" cy="11" r="3.2" fill="#2B9AF3" />
+                  <path
+                    d="M9 18.2c0-2.1 2.2-3.5 5-3.5s5 1.4 5 3.5"
+                    stroke="#2B9AF3"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                  />
+                  <path d="M9 21.5h10" stroke="#93C5FD" strokeWidth="1.8" strokeLinecap="round" />
+                </svg>
+              </div>
+              <div>
+                <h2 className="ps-onboard-banner-title">
+                  <span>Complete</span> Onboarding
+                </h2>
+                <p className="ps-onboard-banner-sub">
+                  Verify your account to unlock splitting and get a dedicated account number
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              className="ps-onboard-banner-btn"
+              onClick={() => setOnboardingPopoverOpen(true)}
+            >
+              <span className="ps-onboard-banner-btn-label">Complete Onboarding</span>
+              <span aria-hidden="true">&rsaquo;</span>
+            </button>
+          </div>
+        </section>
+      )}
+
+      {/* Mobile KPI Pagination Dots + Quick Navigation Rows */}
+      <div className="ps-mobile-kpi-dots" aria-hidden="true">
+        <span className="ps-mobile-kpi-dot active" />
+        <span className="ps-mobile-kpi-dot" />
+        <span className="ps-mobile-kpi-dot" />
+      </div>
+
+      <div className="ps-mobile-quick-rows">
+        <button type="button" className="ps-mobile-quick-row" onClick={() => navigate('/split-rules')}>
+          <span>Split Allocation</span>
+          <span>&rsaquo;</span>
+        </button>
+        <button type="button" className="ps-mobile-quick-row" onClick={() => navigate('/wallets')}>
+          <span>Total in Wallet</span>
+          <span>&rsaquo;</span>
+        </button>
+        <button type="button" className="ps-mobile-quick-row" onClick={() => navigate('/split-rules')}>
+          <span>Next Split Runs</span>
+          <span>&rsaquo;</span>
+        </button>
+      </div>
 
       {/* Main Dashboard Container */}
       <div className="ps-dash-body">
@@ -817,10 +876,18 @@ export function DashboardPage({ navigate }) {
                 className="ps-link-btn"
                 onClick={() => navigate('/split-rules')}
               >
-                See rules &rsaquo;
+                See Rules &rsaquo;
               </button>
             </div>
 
+            <button
+              type="button"
+              className="ps-donut-fab-add"
+              aria-label="Create split rule"
+              onClick={() => navigate('/split-rules')}
+            >
+              +
+            </button>
             <div className="ps-donut-wrap">
               <svg width="164" height="164" viewBox="0 0 164 164" aria-label="Salary Partition Donut">
                 <circle cx="82" cy="82" r={ringRadius} stroke="#E5E7EB" strokeWidth="11" fill="none" />
@@ -848,7 +915,7 @@ export function DashboardPage({ navigate }) {
                 />
               </svg>
               <div className="ps-donut-center">
-                <span className="ps-donut-sub">Salary Remaining</span>
+                <span className="ps-donut-sub">Spend Account Remainder</span>
                 <strong className="ps-donut-val">
                   {formatNairaFromKobo(summary?.remaining_salary_kobo || '0')}
                 </strong>
@@ -872,7 +939,7 @@ export function DashboardPage({ navigate }) {
               <button
                 type="button"
                 className="ps-partition-tile"
-                onClick={() => navigate('/beneficiaries')}
+                onClick={() => navigate('/beneficiaries?from=dashboard')}
               >
                 <div>
                   <strong>{formatNairaFromKobo(metrics.benAllocKobo)}</strong>
@@ -885,7 +952,7 @@ export function DashboardPage({ navigate }) {
         </section>
 
         {/* 4. Bottom Row: Recent Activity & Splits (Left) + Stacked Colored Wallets (Right) */}
-        <section className="ps-analytics-grid" aria-label="Activity and wallets">
+        <section className="ps-analytics-grid ps-mobile-hide-bottom-row" aria-label="Activity and wallets">
           <div className="ps-panel">
             <div className="ps-panel-head" style={{ flexWrap: 'wrap', gap: '12px' }}>
               <div className="ps-panel-title">Recent Activity &amp; Splits</div>
@@ -1107,12 +1174,13 @@ export function DashboardPage({ navigate }) {
         open={createWalletOpen}
         busy={busy}
         onClose={() => setCreateWalletOpen(false)}
+        onGoHome={() => setCreateWalletOpen(false)}
         onSubmitWallet={handleCreateWalletSubmit}
       />
 
       {/* Figma Complete Onboarding Top-Right Popover Modal */}
       {onboardingPopoverOpen && (() => {
-        const ringR = 26;
+        const ringR = 24;
         const ringC = 2 * Math.PI * ringR;
         const ringOffset = ringC - (onboardingPct / 100) * ringC;
         return (
@@ -1143,7 +1211,7 @@ export function DashboardPage({ navigate }) {
               <div className="ps-onboard-setup-box">
                 <div className="ps-onboard-setup-head">
                   <div>
-                    <h3>Complete your account setup</h3>
+                    <h3>Complete Account Setup</h3>
                     <p>
                       Verify your account to upgrade to a Tier 2. Unlock splitting and get a dedicated account number
                     </p>
@@ -1151,14 +1219,14 @@ export function DashboardPage({ navigate }) {
 
                   <div className="ps-onboard-ring-wrap" aria-label={`${onboardingPct}% complete`}>
                     <svg width="64" height="64" viewBox="0 0 64 64">
-                      <circle cx="32" cy="32" r={ringR} stroke="#EBF5FF" strokeWidth="6.5" fill="none" />
+                      <circle cx="32" cy="32" r="24" stroke="#E0F2FE" strokeWidth="11" fill="none" />
                       <circle
                         cx="32"
                         cy="32"
                         r={ringR}
                         stroke="#2B9AF3"
-                        strokeWidth="6.5"
-                        strokeLinecap="round"
+                        strokeWidth="11"
+                        strokeLinecap="butt"
                         fill="none"
                         strokeDasharray={ringC}
                         strokeDashoffset={ringOffset}
@@ -1170,73 +1238,164 @@ export function DashboardPage({ navigate }) {
                 </div>
 
                 <div className="ps-onboard-steps">
-                  {/* Step 1: Signup Account */}
-                  <div className="ps-onboard-step-card">
-                    <div>
-                      <strong>Signup Account</strong>
-                      <span>Create your Paysplit account</span>
-                    </div>
-                    <span className="ps-onboard-done-pill">
-                      <span className="ps-onboard-done-check" aria-hidden="true">&#10003;</span>
-                      <span>Done</span>
-                    </span>
-                  </div>
-
-                  {/* Step 2: Complete KYC */}
-                  <div className="ps-onboard-step-card">
-                    <div>
-                      <strong>Complete KYC</strong>
-                      <span>Verify using a government-issued ID</span>
-                    </div>
-                    {kycCompleted ? (
+                  {/* Step 1: Sign up Account */}
+                  <div className="ps-onboard-step-card done">
+                    <div className="ps-onboard-step-meta">
+                      <span className="ps-onboard-step-pill active">&#9733; Step 1</span>
                       <span className="ps-onboard-done-pill">
                         <span className="ps-onboard-done-check" aria-hidden="true">&#10003;</span>
                         <span>Done</span>
                       </span>
-                    ) : (
-                      <button
-                        type="button"
-                        className="ps-onboard-start-btn"
-                        onClick={() => {
-                          setOnboardingPopoverOpen(false);
-                          navigate('/onboarding/kyc');
-                        }}
-                      >
-                        Start
-                      </button>
-                    )}
+                    </div>
+                    <div>
+                      <strong>Sign up Account</strong>
+                      <span>Create your Paysplit account</span>
+                    </div>
+                  </div>
+
+                  {/* Step 2: Profile & Identity Verification */}
+                  <div className={`ps-onboard-step-card${kycCompleted ? ' done' : ' next-step'}`}>
+                    <div className="ps-onboard-step-meta">
+                      <span className={`ps-onboard-step-pill${kycCompleted ? ' active' : ''}`}>
+                        &#9733; Step 2
+                      </span>
+                      {kycCompleted ? (
+                        <span className="ps-onboard-done-pill">
+                          <span className="ps-onboard-done-check" aria-hidden="true">&#10003;</span>
+                          <span>Done</span>
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="ps-onboard-start-btn"
+                          onClick={() => {
+                            setOnboardingPopoverOpen(false);
+                            navigate('/onboarding/kyc');
+                          }}
+                        >
+                          Start
+                        </button>
+                      )}
+                    </div>
+                    <div>
+                      <strong>Profile &amp; Identity Verification</strong>
+                      <span>Verify using a government-issued ID</span>
+                    </div>
                   </div>
 
                   {/* Step 3: Setup Checklist */}
                   <div className="ps-onboard-step-card">
+                    <div className="ps-onboard-step-meta">
+                      <span className={`ps-onboard-step-pill${setupCompleted ? ' active' : ''}`}>
+                        &#9733; Step 3
+                      </span>
+                      {setupCompleted ? (
+                        <span className="ps-onboard-done-pill">
+                          <span className="ps-onboard-done-check" aria-hidden="true">&#10003;</span>
+                          <span>Done</span>
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="ps-onboard-start-btn"
+                          onClick={() => {
+                            setOnboardingPopoverOpen(false);
+                            navigate('/onboarding/setup');
+                          }}
+                        >
+                          Start
+                        </button>
+                      )}
+                    </div>
                     <div>
                       <strong>Setup Checklist</strong>
                       <span>Add salary source and set your first rule.</span>
                     </div>
-                    {setupCompleted ? (
-                      <span className="ps-onboard-done-pill">
-                        <span className="ps-onboard-done-check" aria-hidden="true">&#10003;</span>
-                        <span>Done</span>
-                      </span>
-                    ) : (
-                      <button
-                        type="button"
-                        className="ps-onboard-start-btn"
-                        onClick={() => {
-                          setOnboardingPopoverOpen(false);
-                          navigate(wallets.length === 0 ? '/wallets' : '/split-rules');
-                        }}
-                      >
-                        Start
-                      </button>
-                    )}
                   </div>
                 </div>
+
+                {/* Mobile Dynamic Bottom CTA (34% -> Continue to KYC, 50% -> Continue to Setup Checklist, 100% -> Go To Dashboard) */}
+                <button
+                  type="button"
+                  className="auth-confirm-btn ps-onboard-mobile-cta"
+                  onClick={() => {
+                    setOnboardingPopoverOpen(false);
+                    if (typeof window !== 'undefined' && window.location.search.includes('setup=1')) {
+                      window.history.replaceState({}, '', '/dashboard');
+                    }
+                    if (!kycCompleted) {
+                      navigate('/onboarding/kyc');
+                    } else if (!setupCompleted) {
+                      navigate('/onboarding/setup');
+                    }
+                  }}
+                >
+                  {!kycCompleted
+                    ? 'Continue to KYC'
+                    : !setupCompleted
+                      ? 'Continue to Setup Checklist'
+                      : 'Go To Dashboard'}
+                </button>
               </div>
             </div>
           </div>
         );
       })()}
+
+      {/* Mobile Notifications Screen (Screenshot 094411) */}
+      {notifDrawerOpen && (
+        <div className="ps-mobile-notif-sheet" role="dialog" aria-modal="true" aria-label="Notifications">
+          <div className="ps-mobile-notif-header">
+            <button
+              type="button"
+              className="auth-mobile-back-btn"
+              aria-label="Back to dashboard"
+              onClick={() => setNotifDrawerOpen(false)}
+            >
+              &larr;
+            </button>
+            <h2>Notifications</h2>
+          </div>
+
+          <div className="ps-mobile-notif-filters">
+            {[
+              { id: 'ALL', label: 'All' },
+              { id: 'UNREAD', label: 'Unread' },
+              { id: 'READ', label: 'Read' },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                className={`ps-mobile-notif-filter-btn${notifFilter === tab.id ? ' active' : ''}`}
+                onClick={() => setNotifFilter(tab.id)}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="ps-mobile-notif-group-label">Today</div>
+          {displayNotifications
+            .filter((n) => {
+              if (notifFilter === 'UNREAD') return !n.is_read;
+              if (notifFilter === 'READ') return Boolean(n.is_read);
+              return true;
+            })
+            .map((item, idx) => (
+              <div key={item.id || idx} className="ps-mobile-notif-item">
+                <span className="ps-mobile-notif-dot" aria-hidden="true">&#9679;</span>
+                <div>
+                  <strong style={{ display: 'block', fontSize: '13px', color: '#0f172a' }}>
+                    {item.title || 'Notification'}
+                  </strong>
+                  <span style={{ fontSize: '12px', color: '#64748b' }}>
+                    {item.body || item.message}
+                  </span>
+                </div>
+              </div>
+            ))}
+        </div>
+      )}
 
       {/* Manual Run Now Confirmation Modal */}
       <Modal open={runNowModalOpen} title="Confirm Manual Run Now" onClose={() => setRunNowModalOpen(false)}>

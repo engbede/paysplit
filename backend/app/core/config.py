@@ -73,10 +73,12 @@ class Settings(BaseSettings):
     bytid_base_url: str = "https://api.bytid.com/v1"
     bytid_webhook_secret: str = ""
 
-    # Dojah KYC & Liveness
+    # Dojah KYC, Liveness & SMS OTP
+    sms_provider: str = "dojah"
     dojah_app_id: str = ""
     dojah_private_key: str = ""
     dojah_base_url: str = "https://sandbox.dojah.io"
+    dojah_sender_id: str = "PaySplit"
 
     # Facia KYC & Biometrics Liveness
     facia_client_id: str = ""

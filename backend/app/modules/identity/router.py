@@ -189,6 +189,27 @@ async def _issue_verification_otp(
             },
         )
     else:
+        settings = get_app_settings()
+        if (settings.sms_provider or "dojah").strip().lower() == "dojah":
+            try:
+                from app.providers.dojah_email import DojahClient
+
+                sms_res = await DojahClient(settings).send_sms_otp(
+                    destination_e164=destination,
+                    otp_code=otp_code,
+                    expiry_minutes=10,
+                )
+                logger.info(
+                    "Dojah SMS OTP result for %s (user_id=%s, dispatched=%s, ref=%s)",
+                    destination,
+                    user_id,
+                    sms_res.get("dispatched"),
+                    sms_res.get("reference_id"),
+                )
+            except Exception as exc:
+                logger.warning("Dojah SMS dispatch failed for %s: %s", destination, exc)
+                if not settings.sandbox_mode:
+                    raise
         logger.info("SMS verification OTP issued for %s (user_id=%s): %s", destination, user_id, otp_code)
     return otp_code
 

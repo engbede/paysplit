@@ -84,6 +84,51 @@ class DojahClient:
         passed = bool(entity.get("liveness", {}).get("liveness_check", True))
         return {"liveness_passed": passed, "status": "APPROVED" if passed else "ACTION_REQUIRED"}
 
+    async def send_sms_otp(
+        self,
+        *,
+        destination_e164: str,
+        otp_code: str | None = None,
+        expiry_minutes: int = 10,
+    ) -> dict[str, Any]:
+        app_id = (self.settings.dojah_app_id or "").strip()
+        priv_key = (self.settings.dojah_private_key or "").strip()
+        if not app_id or not priv_key or app_id.startswith("replace_") or priv_key.startswith("replace_"):
+            return {"provider": "dojah", "dispatched": False, "reason": "missing_credentials"}
+
+        # Dojah expects international digits without leading '+' (e.g., 2348012345678)
+        dest_digits = destination_e164.lstrip("+").strip()
+        payload: dict[str, Any] = {
+            "sender_id": (self.settings.dojah_sender_id or "PaySplit").strip(),
+            "destination": dest_digits,
+            "channel": "sms",
+            "length": 6,
+            "expiry": expiry_minutes,
+        }
+        if otp_code:
+            payload["otp"] = otp_code
+
+        async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
+            resp = await client.post(
+                f"{self.base_url}/api/v1/messaging/otp",
+                headers=self._headers(),
+                json=payload,
+            )
+        resp.raise_for_status()
+        body = resp.json()
+        entity = body.get("entity")
+        ref_id = None
+        if isinstance(entity, list) and entity:
+            ref_id = entity[0].get("reference_id")
+        elif isinstance(entity, dict):
+            ref_id = entity.get("reference_id")
+        return {
+            "provider": "dojah",
+            "dispatched": True,
+            "reference_id": ref_id,
+            "raw": body,
+        }
+
 
 class TransactionalEmailClient:
     def __init__(self, settings: Settings) -> None:

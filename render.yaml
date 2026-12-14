@@ -13,6 +13,20 @@ services:
         value: "true"
       - key: WALLET_TO_SALARY_MOVEMENT_ENABLED
         value: "true"
+      - key: PAYMENT_PROVIDER
+        value: paystack
+      - key: KYC_PROVIDER
+        value: dojah
+      - key: SMS_PROVIDER
+        value: dojah
+      - key: DOJAH_BASE_URL
+        value: https://sandbox.dojah.io
+      - key: DOJAH_SENDER_ID
+        value: PaySplit
+      - key: EMAIL_PROVIDER
+        value: resend
+      - key: EMAIL_FROM_ADDRESS
+        sync: false
       - key: DATABASE_URL
         sync: false
       - key: JWT_SECRET_KEY

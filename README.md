@@ -4,6 +4,14 @@ Automated Naira salary collection, priority-ordered split allocation, goal savin
 
 ---
 
+## Live Deployments
+
+- **Frontend PWA (Vercel)**: `https://paysplit-engbede.vercel.app/`
+- **Backend API (Render)**: `https://paysplit-rym9.onrender.com/`
+- **Health Endpoint (Proxied)**: `https://paysplit-engbede.vercel.app/api/v1/health`
+
+---
+
 ## Architecture Overview
 
 - **Backend (`backend/`)**: Python 3.12 + FastAPI modular monolith with **13 internal domain modules**, **75 versioned `/api/v1` OpenAPI endpoints**, SQLAlchemy 2 + Alembic (**28 PostgreSQL entities**), strict integer-kobo & basis-point math, `DEFERRABLE` double-entry ledger balance enforcement, and fenced `outbox_jobs` payout/email dispatch.
@@ -14,7 +22,7 @@ Automated Naira salary collection, priority-ordered split allocation, goal savin
   - Separate authentication portals (`paysplit-web` vs `paysplit-admin`), AES-256-GCM beneficiary encryption (`AAD = "{user_id}:{beneficiary_id}"`), and separate HMAC blind-index peppers for KYC vs beneficiaries.
   - Fail-closed `SANDBOX_MODE=true` boot guard rejecting `sk_live_` / `pk_live_` keys.
 - **Deployment (`frontend/vercel.json`, `render.yaml`, `backend/Dockerfile`)**:
-  - Vercel Hobby serves the Vite static app and rewrites `/api/v1/:path*` to `https://paysplit-api.onrender.com/api/v1/:path*` so browser requests share a single origin.
+  - Vercel Hobby serves the Vite static app and rewrites `/api/v1/:path*` to `https://paysplit-rym9.onrender.com/api/v1/:path*` so browser requests share a single origin.
   - Render Free runs the containerized FastAPI service via `backend/Dockerfile` (`alembic upgrade head && uvicorn app.main:app`).
 
 ---
@@ -65,6 +73,8 @@ PaySplit/
 
 ```bash
 cd backend
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
 cp .env.example .env
 # Populate PostgreSQL URL, Paystack test keys (sk_test_/pk_test_), Dojah sandbox keys, Brevo/Resend key, and local secrets
 

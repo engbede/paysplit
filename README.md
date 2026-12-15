@@ -111,3 +111,19 @@ npm run build    # Production bundle output -> frontend/dist/
 - [Security Design](docs/architecture/security-design.md)
 - [Provider Integration Plan](docs/architecture/provider-integration-plan.md)
 - [Tool-Choice Write-Up](docs/tool-choice-writeup.md)
+
+
+---
+
+## Tool-Choice Writeup
+
+| Layer / Role | Tool / Technology Chosen | Rationale |
+| :--- | :--- | :--- |
+| **Backend Language & Framework** | **Python 3.12 + FastAPI** | Native `async/await` concurrency for external provider HTTP calls and webhook ingestion, automatic OpenAPI `/docs` generation across 75 `/api/v1` endpoints, and strict Pydantic v2 boundary validation. |
+| **ORM & Database Migrations** | **SQLAlchemy 2 (Async) + Alembic** | Async session management, deterministic row-level locking (`SELECT ... FOR UPDATE`) in canonical lock order (`0..12`), and reproducible schema migrations across 28 entities. |
+| **Primary Database** | **PostgreSQL (Neon Serverless)** | Full ACID transactions, `DEFERRABLE INITIALLY DEFERRED` double-entry ledger balance constraints, and free-tier serverless hosting with built-in connection pooling. |
+| **Frontend Stack** | **React 18 + Vite 6 + Modular CSS3** | Fast single-page navigation across 9 domain views, `BigInt` integer-kobo arithmetic on the client to avoid floating-point rounding drift, and modular CSS design tokens. |
+| **Payment & Virtual Account Sandbox** | **Monnify Sandbox API** | Nigerian NUBAN dedicated virtual account reservation, HMAC-SHA512 webhook signature verification (`monnify-signature`), and the Monnify Sandbox Web Simulator for live deposit testing. |
+| **Identity / KYC Sandbox** | **Sandbox BVN & NIN Verification** | Deterministic BVN (`22222222222`) and NIN (`70123456789`) verification flow enforcing `Tier 1` to `Tier 2` compliance gating before virtual account provisioning or disbursement. |
+| **Transactional Email** | **Brevo REST API** | Reliable HTTP-based transactional email delivery (avoiding blocked SMTP ports on cloud hosts) for 6-digit registration OTPs, deposit alerts, and split receipts. |
+| **Hosting & Deployment** | **Vercel (Frontend) + Render (Backend Docker)** | Free-tier Git-backed deployment from `main`, using Vercel edge rewrites (`/api/v1/:path*`) proxying to Render so `HttpOnly` refresh cookies and CSRF tokens share a single origin. |

@@ -17,9 +17,9 @@ function formatOrdinalDay(dayNum) {
 }
 
 function formatMemberSince(isoStr) {
-  if (!isoStr) return 'January 2024';
+  if (!isoStr) return new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
   const d = new Date(isoStr);
-  if (Number.isNaN(d.getTime())) return 'January 2024';
+  if (Number.isNaN(d.getTime())) return new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
   return d.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
 }
 
@@ -155,6 +155,21 @@ export function SettingsPage({ navigate }) {
   useEffect(() => {
     loadAll();
   }, [loadAll]);
+
+  const [provisioningVA, setProvisioningVA] = useState(false);
+  const handleProvisionVA = async () => {
+    setProvisioningVA(true);
+    setError(null);
+    try {
+      await dashboardService.provisionVirtualAccount();
+      setNotice('Salary collection virtual account provisioned.');
+      await loadAll();
+    } catch (err) {
+      setError(err);
+    } finally {
+      setProvisioningVA(false);
+    }
+  };
 
   const handleAvatarUpload = (e) => {
     const file = e.target.files?.[0];
@@ -1154,6 +1169,17 @@ export function SettingsPage({ navigate }) {
                 </div>
 
                 <div className="ps-prof-va-num">{vaNumber}</div>
+                {!summary?.virtual_account?.account_number && user?.kyc_status === 'APPROVED' && (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    style={{ margin: '10px 0 6px', width: '100%' }}
+                    disabled={provisioningVA}
+                    onClick={handleProvisionVA}
+                  >
+                    {provisioningVA ? 'Provisioning...' : 'Provision Virtual Account'}
+                  </button>
+                )}
 
                 <div className="ps-prof-va-field">
                   <span className="muted text-xs">Account Name:</span>

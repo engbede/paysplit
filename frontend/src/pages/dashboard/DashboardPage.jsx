@@ -1166,6 +1166,17 @@ export function DashboardPage({ navigate }) {
             <span className="muted">Status</span>
             <StatusBadge status={summary?.virtual_account?.status || 'ACTIVE'} />
           </div>
+          {!summary?.virtual_account?.account_number && user?.kyc_status === 'APPROVED' && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              style={{ marginTop: '12px', width: '100%' }}
+              disabled={busy}
+              onClick={handleProvisionVA}
+            >
+              {busy ? 'Provisioning...' : 'Provision Virtual Account'}
+            </button>
+          )}
         </div>
       </Modal>
 

@@ -9,6 +9,7 @@ Automated Naira salary collection, priority-ordered split allocation, goal savin
 - **Frontend PWA (Vercel)**: `https://paysplit-engbede.vercel.app/`
 - **Backend API (Render)**: `https://paysplit-rym9.onrender.com/`
 - **Health Endpoint (Proxied)**: `https://paysplit-engbede.vercel.app/api/v1/health`
+- **Demo Video Walkthrough**: [Watch 3-5 Min End-to-End Demo](https://drive.google.com/file/d/1U7KbGuLC7-eeKTUqd41j1FfxcjNaSzhf/view?usp=sharing)
 
 ---
 

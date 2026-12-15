@@ -64,9 +64,14 @@ export function LoginModalContent({ navigate, onSuccess }) {
         onSuccess(me);
       } else {
         const contactTarget = me.email || me.phone || idClean;
+        const rawRedirect = searchParams?.get('redirect') || '';
+        const safeRedirect =
+          rawRedirect.startsWith('/') && !rawRedirect.startsWith('//')
+            ? rawRedirect
+            : '/dashboard';
         navigate(
           me.email_verified
-            ? '/dashboard'
+            ? safeRedirect
             : `/verify-email?email=${encodeURIComponent(contactTarget)}`
         );
       }
@@ -848,7 +853,7 @@ export function RegisterPage({ navigate }) {
           firstName={firstName}
           titleId="register-welcome-title"
           onDashboard={() => navigate('/login?verified=1')}
-          onContinueKyc={() => navigate('/onboarding/kyc')}
+          onContinueKyc={() => navigate('/login?verified=1&redirect=%2Fonboarding%2Fkyc')}
         />
       )}
     </AuthModalShell>

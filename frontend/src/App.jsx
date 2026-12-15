@@ -129,9 +129,12 @@ function RouterShell() {
     );
   }
 
-  // Unauthenticated Landing Page on root '/'
+  // Unauthenticated Landing Page on root '/', otherwise prompt sign-in
   if (!user) {
-    return <LandingPage navigate={navigate} />;
+    if (pathname === '/') {
+      return <LandingPage navigate={navigate} />;
+    }
+    return <LoginPage navigate={navigate} />;
   }
 
   let page = <DashboardPage navigate={navigate} />;

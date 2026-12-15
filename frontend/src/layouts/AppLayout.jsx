@@ -208,7 +208,7 @@ export function AppLayout({ currentPath, navigate, children, portal = 'web' }) {
   const fullName = [user?.first_name, user?.last_name].filter(Boolean).join(' ') || firstName;
   const initial = firstName.charAt(0).toUpperCase();
   const avatarUrl = user?.id ? localStorage.getItem(`paysplit_avatar_${user.id}`) : null;
-  const tierLabel = user?.kyc_status === 'APPROVED' ? 'Tier 1' : 'Unverified';
+  const tierLabel = user?.kyc_status === 'APPROVED' ? 'Tier 2' : 'Tier 1';
   const accountNumber = virtualAccount?.account_number || 'Not provisioned';
   const accountName = virtualAccount?.account_name || fullName;
   const bankLabel = virtualAccount?.bank_name

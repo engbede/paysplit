@@ -399,7 +399,7 @@ export function SettingsPage({ navigate }) {
     ? `USER${String(user.id).replace(/-/g, '').slice(0, 8).toUpperCase()}`
     : 'USER0842196';
   const tierLabel = user?.kyc_status === 'APPROVED' ? 'Tier 2' : 'Tier 1';
-  const vaNumber = summary?.virtual_account?.account_number || '1029384756';
+  const vaNumber = summary?.virtual_account?.account_number || 'Not provisioned';
   const bankLabel = summary?.virtual_account?.bank_name
     ? `${summary.virtual_account.bank_name} / PaySplit`
     : 'Providus Bank / PaySplit';

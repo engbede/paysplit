@@ -9,6 +9,16 @@ Automated Naira salary collection, priority-ordered split allocation, goal savin
 - **Frontend PWA (Vercel)**: `https://paysplit-engbede.vercel.app/`
 - **Backend API (Render)**: `https://paysplit-rym9.onrender.com/`
 - **Health Endpoint (Proxied)**: `https://paysplit-engbede.vercel.app/api/v1/health`
+- **Demo Video Walkthrough**: [Watch End-to-End Product Demo](https://drive.google.com/file/d/1U7KbGuLC7-eeKTUqd41j1FfxcjNaSzhf/view?usp=sharing)
+
+---
+
+## Reviewer Test Credentials
+
+- **Admin Operations Portal**: `https://paysplit-engbede.vercel.app/admin/login`
+  - **Email**: `admin@paysplit.local`
+  - **Password**: `Admin@PaySplit2026`
+- **User Sandbox KYC**: Register at `https://paysplit-engbede.vercel.app/register` (real 6-digit OTP sent via Brevo), then verify with any unused 11-digit sandbox BVN (e.g., `22233344455`) or NIN (e.g., `70987654321`).
 - **Demo Video Walkthrough**: [Watch 3-5 Min End-to-End Demo](https://drive.google.com/file/d/1U7KbGuLC7-eeKTUqd41j1FfxcjNaSzhf/view?usp=sharing)
 
 ---

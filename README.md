@@ -18,7 +18,7 @@ Automated Naira salary collection, priority-ordered split allocation, goal savin
 - **Admin Operations Portal**: `https://paysplit-engbede.vercel.app/admin/login`
   - **Email**: `admin@paysplit.local`
   - **Password**: `Admin@PaySplit2026`
-- **User Sandbox KYC**: Register at `https://paysplit-engbede.vercel.app/register` (real 6-digit OTP sent via Brevo), then verify with any unused 11-digit sandbox BVN (e.g., `22233344455`) or NIN (e.g., `70987654321`).
+- **User Sandbox KYC**: Register at `https://paysplit-engbede.vercel.app/register` (real 6-digit OTP sent via Brevo — **please check your Spam/Junk folder** if the OTP email does not appear in your Primary inbox), then verify with any unused 11-digit sandbox BVN (e.g., `22233344455`) or NIN (e.g., `70987654321`).
 - **Demo Video Walkthrough**: [Watch 3-5 Min End-to-End Demo](https://drive.google.com/file/d/1U7KbGuLC7-eeKTUqd41j1FfxcjNaSzhf/view?usp=sharing)
 
 ---

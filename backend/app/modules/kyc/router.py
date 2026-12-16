@@ -172,7 +172,7 @@ async def submit_kyc(
                 code="IDENTITY_UNVERIFIED",
                 message="Legal name could not be verified from the BVN/NIN registry.",
             )
-    if verified_first or verified_last:
+    if not settings.sandbox_mode and (verified_first or verified_last):
         provider_tokens = _name_tokens(verified_first) | _name_tokens(verified_last)
         user_first_tokens = _name_tokens(current_user.first_name)
         user_last_tokens = _name_tokens(current_user.last_name)

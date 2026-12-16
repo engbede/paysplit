@@ -1655,10 +1655,7 @@
     background: #0f172a !important;
   }
 
-  /* Salary Partition Card: show exact Figma mobile partition & hide desktop chart children */
-  .ps-partition-panel > *:not(.ps-figma-mobile-partition) {
-    display: none !important;
-  }
+  /* Salary Partition Card: keep partition chart and rules visible on mobile */
 
   .ps-partition-panel {
     background: #ffffff !important;

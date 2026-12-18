@@ -306,7 +306,7 @@ export function SetupChecklistPage({ navigate }) {
         <header className="ps-setup-header">
           <h1 className="ps-setup-title">Configure your Salary Partitions</h1>
           <p className="ps-setup-subtitle">
-            Complete 5 steps to activate automated payroll distribution.
+            Complete 4 steps to activate automated payroll distribution.
           </p>
         </header>
 
@@ -690,7 +690,7 @@ export function SetupChecklistPage({ navigate }) {
             </div>
 
             <button type="submit" className="auth-confirm-btn ps-setup-cta" disabled={loading}>
-              {loading ? 'Completing Setup...' : 'Complete Setup'}
+              {loading ? 'Completing Setup...' : 'Complete Setup & Launch Dashboard'}
             </button>
           </form>
         )}
